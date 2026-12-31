@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tinyRoot = process.env.TINYPHP_ROOT || path.resolve(root, '../TinyPHP');
@@ -246,6 +248,173 @@ await evalJs(`document.getElementById('run-btn').click()`);
 await waitUntil(`document.getElementById('st-result').textContent === '运行未成功'`, 10000);
 const cErrLabel = await evalJs(`document.getElementById('st-error').textContent`);
 check(cErrLabel.includes('C 互操作'), 'C interop disabled label shown in status bar', cErrLabel);
+
+// ==================== M3：语法高亮与补全（vscode-tinyphp 移植） ====================
+await evalJs(`window.TPEditor.setValue(${JSON.stringify([
+  '#include <stdio.h>',
+  'function greet($name: string): ?string {',
+  '    // 注释',
+  '    return "hi " + $name;',
+  '}',
+].join('\n'))})`);
+await new Promise(r => setTimeout(r, 400));
+const hl = await evalJs(`(() => {
+  const lines = Array.from(document.querySelectorAll('#editor .cm-line'));
+  const clsOf = (lineIdx, txt) => {
+    const spans = Array.from(lines[lineIdx].querySelectorAll('span'));
+    const s = spans.find(s => s.textContent === txt) || spans.find(s => s.textContent.includes(txt));
+    return s ? s.className : '';
+  };
+  const totalSpans = Array.from(document.querySelectorAll('#editor .cm-line span[class]')).length;
+  return {
+    meta: clsOf(0, '#include'),
+    header: clsOf(0, '<stdio.h>'),
+    kw: clsOf(1, 'function'),
+    fn: clsOf(1, 'greet'),
+    type: clsOf(1, 'string'),
+    totalSpans,
+  };
+})()`);
+check(hl.totalSpans >= 8 && hl.meta && hl.header && hl.meta !== hl.header && hl.kw && hl.fn && hl.type && new Set([hl.kw, hl.fn, hl.type]).size === 3,
+  'M3 syntax highlighter applies distinct tag classes to directive/header/keyword/function/type', JSON.stringify(hl));
+
+async function typeChars(str) {
+  for (const ch of str) {
+    await send('Input.dispatchKeyEvent', { type: 'char', text: ch, key: ch });
+  }
+}
+
+// 显式补全弹窗 + 文档说明面板（CM6 列表为虚拟渲染，全量词表覆盖由 Node 单测断言）
+await evalJs(`window.TPEditor.setValue(''); window.TPEditor.setCursor(0); window.TPEditor.focus(); window.TPEditor.openCompletion()`);
+check(await waitUntil(`document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel').length > 15`, 8000), 'explicit completion popup opens with options');
+const compLabels = await evalJs(`Array.from(document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel')).map(e => e.textContent)`);
+check(compLabels.includes('function') && compLabels.includes('class'),
+  'completion list renders keyword options (full list checked in unit test)', compLabels.slice(0, 15).join(','));
+
+// 真实键盘输入 "main" 过滤片段 → 按 Enter 展开完整入口骨架
+await typeChars('main');
+check(await waitUntil(`Array.from(document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel')).some(e => e.textContent === 'main')`, 8000), 'typing main filters completion to main snippet');
+const infoText = await evalJs(`(document.querySelector('.cm-completionInfo') || {}).textContent || ''`);
+check(infoText.includes('function main'), 'completion info documentation panel shows selected option info', infoText.slice(0, 60));
+const shotComp = await shot('pg-m3-completion.png');
+console.log('SCREENSHOT ' + shotComp);
+
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+check(await waitUntil(`window.TPEditor.getValue().includes('function main(): void')`, 8000), 'pressing Enter accepts main snippet into editor');
+const snippetVal = await evalJs(`window.TPEditor.getValue()`);
+check(snippetVal.includes('function main(): void {') && !snippetVal.includes('\\$') && !snippetVal.includes('${1'),
+  'main snippet expands clean main skeleton (LSP placeholders converted)', JSON.stringify(snippetVal));
+
+// 输入触发自动补全（真实 char 键盘输入）
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+await evalJs(`window.TPEditor.setValue(''); window.TPEditor.setCursor(0); window.TPEditor.focus()`);
+await typeChars('pri');
+check(await waitUntil(`Array.from(document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel')).some(e => e.textContent === 'print')`, 8000),
+  'typing "pri" auto-triggers completion with print candidate');
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+
+// 自动闭合括号与删除（覆盖 closeBrackets 扩展真实事件路径）
+await evalJs(`window.TPEditor.setValue(''); window.TPEditor.setCursor(0); window.TPEditor.focus()`);
+await send('Input.dispatchKeyEvent', { type: 'char', text: '(', key: '(' });
+check(await waitUntil(`window.TPEditor.getValue() === '()'`, 5000), 'typing ( auto-closes bracket pair ()');
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 });
+check(await waitUntil(`window.TPEditor.getValue() === ''`, 5000), 'Backspace inside auto-closed pair deletes both brackets');
+
+// ==================== M3：URL hash 分享与 localStorage ====================
+try {
+  await send('Browser.grantPermissions', { origin: base, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+} catch { }
+
+const shareSrc = '// 分享测试：中文与特殊字符 "$name"\nfunction main(): void {\n    println("share-hello-9527");\n}\n';
+await evalJs(`localStorage.setItem('tphp-pg-code-v1', ${JSON.stringify('function main(): void {\n    println("local-draft-preserved");\n}\n')})`);
+await evalJs(`window.TPEditor.setValue(${JSON.stringify(shareSrc)})`);
+await evalJs(`document.getElementById('share-btn').click()`);
+check(await waitUntil(`location.hash.startsWith('#s=') && document.getElementById('pg-toast').style.display !== 'none'`, 8000), 'share button generates #s= URL hash and shows toast');
+
+const shareState = await evalJs(`({
+  href: location.href,
+  hash: location.hash,
+  toast: document.getElementById('pg-toast').textContent,
+  toastVisible: document.getElementById('pg-toast').style.display !== 'none'
+})`);
+check(shareState.href.startsWith(base + '/#s=') && shareState.toastVisible, 'address bar updated with share hash via replaceState', shareState.href.slice(0, 80));
+const clip1 = await evalJs(`navigator.clipboard.readText().catch(() => '')`);
+check(clip1 === shareState.href, 'share URL written to clipboard (matches address bar URL)', String(clip1).slice(0, 80));
+
+// Ctrl+S 快捷键分享（改代码后经真实键盘事件生成新链接并更新剪贴板）
+const shareSrc2 = shareSrc + '// v2-ctrl-s\n';
+await evalJs(`window.TPEditor.setValue(${JSON.stringify(shareSrc2)})`);
+await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 's', code: 'KeyS', modifiers: 2, windowsVirtualKeyCode: 83, nativeVirtualKeyCode: 83 });
+await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 's', code: 'KeyS', modifiers: 2, windowsVirtualKeyCode: 83, nativeVirtualKeyCode: 83 });
+check(await waitUntil(`location.href !== ${JSON.stringify(shareState.href)} && location.hash.startsWith('#s=')`, 8000), 'Ctrl+S shortcut generates updated share URL');
+const ctrlSUrl = await evalJs(`location.href`);
+const clip2 = await evalJs(`navigator.clipboard.readText().catch(() => '')`);
+check(clip2 === ctrlSUrl, 'Ctrl+S copies updated share URL to clipboard');
+
+// 冷启动打开分享链接：精确还原 UTF-8 代码、不覆盖 localStorage 旧草稿、可直接运行
+await send('Page.navigate', { url: 'about:blank' });
+await new Promise(r => setTimeout(r, 200));
+await send('Page.navigate', { url: ctrlSUrl });
+check(await waitUntil(`!!window.TPEditor && window.TPEditor.getValue().includes('share-hello-9527')`, 20000), 'cold-open share URL restores code into editor');
+const restored1 = await evalJs(`({
+  code: window.TPEditor.getValue(),
+  ro: window.TPEditor.isReadOnly(),
+  runDisabled: document.getElementById('run-btn').disabled,
+  draftKept: (localStorage.getItem('tphp-pg-code-v1') || '').includes('local-draft-preserved'),
+  result: document.getElementById('st-result').textContent
+})`);
+check(restored1.code === shareSrc2 && !restored1.ro && !restored1.runDisabled, 'share URL cold restore exact code and editable state', JSON.stringify(restored1).slice(0, 160));
+check(restored1.draftKept, 'opening share link does not clobber existing localStorage draft');
+await evalJs(`document.getElementById('run-btn').click()`);
+const restoredRunOk = await waitUntil(`document.getElementById('st-result').textContent === '运行成功' && document.getElementById('pane-run').textContent.includes('share-hello-9527')`, 20000);
+const restoredDiag = await evalJs(`({ st: document.getElementById('st-result').textContent, err: document.getElementById('st-error').textContent, out: document.getElementById('pane-run').textContent, diag: document.getElementById('pane-diag').textContent })`);
+check(restoredRunOk, 'restored shared code runs successfully', JSON.stringify(restoredDiag).slice(0, 300));
+
+// Node zlib 交叉编码 + hashchange 事件实时还原
+const nodeCode = '// Node zlib cross-encode 中文\nfunction main(): void { println("node-zlib-ok"); }\n';
+const nodeHash = '#s=' + zlib.deflateRawSync(Buffer.from(nodeCode, 'utf8')).toString('base64url');
+await evalJs(`location.hash = ${JSON.stringify(nodeHash)}`);
+check(await waitUntil(`window.TPEditor.getValue() === ${JSON.stringify(nodeCode)}`, 8000), 'hashchange restores code and matches Node zlib deflate-raw encoding');
+
+// 超长链接 >2000 字符提示（不可压缩随机内容构造，代码本身仍 <16KB 可运行上限）
+const randLines = [];
+for (let i = 0; i < 170; i++) randLines.push('    println("line-' + i + '-' + crypto.randomBytes(10).toString('hex') + '");');
+const longCode = 'function main(): void {\n' + randLines.join('\n') + '\n}\n';
+await evalJs(`window.TPEditor.setValue(${JSON.stringify(longCode)})`);
+const longSh = await evalJs(`window.tphpShareLink()`);
+const longToast = await evalJs(`({
+  text: document.getElementById('pg-toast').textContent,
+  cls: document.getElementById('pg-toast').className,
+  stErr: document.getElementById('st-error').textContent
+})`);
+check(longSh && longSh.tooLong === true && longSh.length > 2000 && longToast.cls.includes('warn') && longToast.text.includes('超过 2000') && longToast.text.includes('短链') && longToast.text.includes('M4'),
+  'URL >2000 chars triggers warning toast mentioning 短链/M4 and status bar hint', JSON.stringify(longToast).slice(0, 160));
+const shotLong = await shot('pg-m3-share-long.png');
+console.log('SCREENSHOT ' + shotLong);
+
+// 超长分享链接仍可正常还原
+await send('Page.navigate', { url: 'about:blank' });
+await new Promise(r => setTimeout(r, 200));
+await send('Page.navigate', { url: longSh.url });
+check(await waitUntil(`!!window.TPEditor && window.TPEditor.getValue().length === ${longCode.length}`, 20000), 'long share URL still restores full code losslessly');
+
+// 损坏 hash 容错不崩溃
+await send('Page.navigate', { url: 'about:blank' });
+await new Promise(r => setTimeout(r, 200));
+await send('Page.navigate', { url: base + '/#s=@@@@not-valid-base64' });
+check(await waitUntil(`!!window.TPEditor && document.getElementById('pg-toast').textContent.includes('无效或已损坏')`, 15000), 'corrupted share hash handled gracefully with warning toast');
+
+// 无 hash 时优先恢复 localStorage 草稿（刷新不丢）
+const draftCode = 'function main(): void {\n    println("draft-reload-ok");\n}\n';
+await evalJs(`localStorage.setItem('tphp-pg-code-v1', ${JSON.stringify(draftCode)})`);
+await send('Page.navigate', { url: 'about:blank' });
+await new Promise(r => setTimeout(r, 200));
+await send('Page.navigate', { url: base + '/' });
+check(await waitUntil(`!!window.TPEditor && window.TPEditor.getValue() === ${JSON.stringify(draftCode)} && document.getElementById('editor-state').textContent === '本地草稿'`, 15000), 'localStorage draft restored on reload when no share hash');
 
 check(jsErrors.length === 0, 'no uncaught JS exceptions on page', jsErrors.join(' | '));
 

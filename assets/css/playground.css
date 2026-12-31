@@ -234,6 +234,25 @@ html, body {
 #pane-c-pre .token.class-name, #pane-c-pre .token.builtin { color: #7dcfff; }
 #pane-c-pre .token.macro { color: #e0af68; }
 
+/* M3：分享提示浮层 */
+.pg-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 46px;
+    transform: translateX(-50%);
+    z-index: 9999;
+    max-width: min(760px, 92vw);
+    padding: 9px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    word-break: break-all;
+}
+.pg-toast.ok { background: #1b342b; border: 1px solid #34d399; color: #a7f3d0; }
+.pg-toast.warn { background: #3a2d18; border: 1px solid #f59e0b; color: #fde68a; }
+.pg-toast.err { background: #3b1e26; border: 1px solid #f87171; color: #fecaca; }
+
 @media (max-width: 1100px) {
     .pg-hint { display: none; }
     #example-select { width: 165px; }

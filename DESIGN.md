@@ -300,19 +300,40 @@ POST /api/run
 
 ### 6.1 编辑器
 
-- **CodeMirror 6**（`@codemirror/language` + `view` + `basic-setup`），
-  esbuild 打包为单文件 `editor.bundle.js`。
-- **TinyPHP 语言支持移植自 vscode-tinyphp**：
-  - 高亮：TextMate 语法 → CM6 `StreamLanguage`（或先用 PHP 高亮垫底，
-    M3 换自定义模式——TinyPHP 与 PHP 形似但有 `?T`、`cfun`、`#flag` 等差异）；
-  - 补全：把 `tinyphp-parser.ts` 的关键字/类型/内置函数/常量/片段表
-    抽为 JSON，CM6 `autocompletion` 数据源；
-  - 语言配置：注释 `//`、括号匹配、缩进规则。
-- 状态保存：localStorage 自动暂存（刷新不丢）。
-- **分享的两层形态**：M3 = **纯前端 URL hash**（代码压缩后放 `#`，零后端、
-  打开即还原）；M4 = **服务端短链** `/api/share`（代码超出 URL 合理长度、
-  或需要固定链接不随编辑变化时用）——两者并存，UI 默认 hash；
-  **最终 URL 超过 2000 字符**时提示改用短链（部分浏览器/网关对长 URL 有限制）。
+- **CodeMirror 6**（`@codemirror/language` + `@codemirror/view` + `@codemirror/autocomplete`），
+  `bun build` 打包为单文件 `assets/editor/editor.bundle.js`（源码 `tools/editor/src.js` + `lang.js`）。
+- **TinyPHP 语言支持移植自 vscode-tinyphp（M3 已实现）**：
+  - 词表提取：`tools/extract-lang.mjs` 从 `tinyphp-parser.ts` 提取 `keywordDocs` /
+    `functionDocs` / `preprocessorDocs` / `cInteropDocs` 并合并 `snippets/tinyphp.json`
+    与 `language-configuration.json`，生成静态 `tools/editor/lang-data.json` 随仓库提交，
+    打包不依赖外部仓库；提取得 62 关键字、17 类型词、13 内置函数、29 片段；
+  - 高亮：自定义 CM6 `StreamLanguage`（`tools/editor/lang.js`）——覆盖 name-first
+    `$name: type`、函数名/类名/`->` 成员/`::` 常量、类型注解（含 `?T`、`!T`、数组类型）、
+    命名空间路径、heredoc/nowdoc 跨行状态、预处理指令与 `<头文件>`/`#[export]`、管道 `|>`、
+    `##`、`..` 范围（不误吞点）、`or`/`ERR`/`C_` 常量；字符串与注释内关键字不误判；
+    排除规范外 `while`/`foreach`/`echo`/`switch`/`try` 关键字；配 `tokenTable` 精确映射 Lezer tags；
+  - 补全：CM6 `autocompletion`（`activateOnTyping: true`，`Ctrl+Space` 手动唤起）——
+    关键字/类型/内置函数（带 `name(${})` 光标定位与说明）/常量/预处理指令/片段；
+    LSP 片段经转换（choice 取默认、`\\$` 与 `\\\\` 反转义、`${0:$1}` 归 `${0}`）后交
+    CM6 `snippet()`；同名关键字与片段合并为单条（回车直接展开骨架）；另附当前文档定义的
+    函数/类型/变量名补全（`$` 前缀补变量、`#` 前缀补预处理）；右侧 `info` 面板显示去标记预览与说明；
+  - 语言配置：`//` 与 `/* */` 注释切换、`closeBrackets`（`()`/`[]`/`{}`/引号自动闭合与成对删除，
+    `brackets` 传开放括号字符串数组）、4 空格缩进与按 `{}` 层级缩进、括号匹配、暗色补全/说明面板主题。
+- 状态保存：localStorage 自动暂存（刷新不丢，300ms 防抖）。
+- **分享的两层形态**：M3 = **纯前端 URL hash**（零后端、代码不进服务端）：
+  - 编码格式：默认 `#s=` + base64url(deflate-raw(UTF-8 代码))，使用浏览器原生
+    `CompressionStream`/`DecompressionStream('deflate-raw')`；不支持 `CompressionStream`
+    的环境降级 `#u=` + 不压缩 base64url(UTF-8)；
+  - 交互：顶栏「分享」按钮与 `Ctrl/Cmd+S` 调用同一 `shareCode()`（`window.tphpShareLink`），
+    用 `history.replaceState` 更新地址栏，复制剪贴板（Clipboard API → `execCommand` 回退）；
+    以状态栏 + 底部浮层 toast 反馈成功/警告/失败；
+  - 还原优先级：冷启动有 `#s=`/`#u=` 时优先于 localStorage，**不在载入时写回覆盖**原有草稿
+    （用户随后编辑才暂存）；无 hash 走 localStorage 草稿（无草稿载入 `hello` 示例）；
+    运行期监听 `hashchange` 实时还原；还原始终为可编辑普通代码（可运行）；
+  - **安全与限制（M3 已实现）**：解压流式计数上限 64KB（防压缩炸弹）、UTF-8 fatal 解码校验；
+    损坏 hash 提示「无效或已损坏」并回退草稿/默认示例；**最终 URL 超过 2000 字符**时显示
+    警告浮层（`warn` 样式，提示部分浏览器/网关可能截断、服务端短链将在 M4 提供）与状态栏提示，
+    链接仍照常生成并复制。M4 再做服务端短链 `/api/share`（与 hash 并存，UI 默认 hash）。
 
 ### 6.2 页面交互（HTMX 与 fetch 分工）
 
@@ -440,6 +461,8 @@ playground/
 | **M2** | 示例库、生成 C Tab、`--cc` 选择 UI、状态栏指标 | M1 |
 | **M3** | 语法高亮/补全（vscode-tinyphp 移植）、localStorage/URL hash 分享 | M2 |
 | **M4** | isolate 沙箱、IP 限流与配额、服务端 `/api/share` 短链 | **公网部署前** |
+
+> 进度：M1、M2、M3 已完成并通过测试；M4 待启动（公网部署前必须完成）。
 
 ## 十二、决策记录（已拍板）
 

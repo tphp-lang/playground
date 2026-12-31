@@ -18,7 +18,7 @@
             <span class="pg-ver" id="ver-label">…</span>
         </div>
         <div class="pg-actions">
-            <span class="pg-hint">Ctrl + Enter 运行</span>
+            <span class="pg-hint">Ctrl+Enter 运行 · Ctrl+S 分享</span>
             <label class="pg-lbl" for="example-select">示例</label>
             <select class="bny-select" id="example-select">
                 <option value="">自定义草稿</option>
@@ -30,6 +30,7 @@
                 <option value="clang">clang</option>
             </select>
             <button type="button" class="bny-btn" btn-model="border" id="reset-btn">重置示例</button>
+            <button type="button" class="bny-btn" btn-model="border" id="share-btn" title="生成 URL 分享链接并复制（Ctrl+S）">分享</button>
             <button type="button" class="bny-btn" id="run-btn">▶ 运行</button>
         </div>
     </header>
@@ -77,6 +78,7 @@
         <span style="margin-left:auto" id="st-backend"></span>
     </footer>
 </div>
+<div class="pg-toast" id="pg-toast" style="display:none" role="status"></div>
 
 <script src="/prismjs/prism.js"></script>
 <script src="/prismjs/prism-c.min.js"></script>

@@ -223,13 +223,203 @@
         });
     }
 
-    function initEditor() {
+    // ---------------- M3：URL hash 压缩分享 ----------------
+    var SHARE_HASH_PREFIX = '#s=';
+    var MAX_SHARE_DECOMPRESS_BYTES = 65536; // 解压上限保护，防压缩炸弹
+    var toastTimer = null;
+
+    function showToast(text, kind, ms) {
+        var el = $('pg-toast');
+        if (!el) return;
+        el.textContent = text;
+        el.className = 'pg-toast ' + (kind || 'ok');
+        el.style.display = 'block';
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { el.style.display = 'none'; }, ms || 4500);
+    }
+
+    function bytesToBase64Url(bytes) {
+        var bin = '';
+        for (var i = 0; i < bytes.length; i += 8192) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        }
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function base64UrlToBytes(s) {
+        var b64 = s.replace(/-/g, '+').replace(/_/g, '/');
+        while (b64.length % 4 !== 0) b64 += '=';
+        var bin = atob(b64);
+        var out = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+    }
+
+    function encodeShareHash(code) {
+        if (typeof CompressionStream === 'undefined') {
+            return Promise.resolve('#u=' + bytesToBase64Url(new TextEncoder().encode(code)));
+        }
+        var cs = new CompressionStream('deflate-raw');
+        var writer = cs.writable.getWriter();
+        writer.write(new TextEncoder().encode(code));
+        writer.close();
+        return new Response(cs.readable).arrayBuffer().then(function (buf) {
+            return SHARE_HASH_PREFIX + bytesToBase64Url(new Uint8Array(buf));
+        });
+    }
+
+    function decodeShareHash(rawHash) {
+        var h = rawHash || '';
+        if (h.charAt(0) === '#') h = h.slice(1);
+        var isDeflate = h.indexOf('s=') === 0;
+        var isRaw = h.indexOf('u=') === 0;
+        if (!isDeflate && !isRaw) return Promise.resolve(null);
+        var payload = h.slice(2);
+        try {
+            var bytes = base64UrlToBytes(payload);
+            if (!isDeflate) {
+                var txt0 = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+                if (txt0.length > 65536) throw new Error('too large');
+                return Promise.resolve({ code: txt0 });
+            }
+            var ds = new DecompressionStream('deflate-raw');
+            var stream = new Blob([bytes]).stream().pipeThrough(ds);
+            var reader = stream.getReader();
+            var chunks = [];
+            var total = 0;
+            function pump() {
+                return reader.read().then(function (r) {
+                    if (r.done) {
+                        var all = new Uint8Array(total);
+                        var off = 0;
+                        for (var i = 0; i < chunks.length; i++) {
+                            all.set(chunks[i], off);
+                            off += chunks[i].length;
+                        }
+                        return { code: new TextDecoder('utf-8', { fatal: true }).decode(all) };
+                    }
+                    total += r.value.length;
+                    if (total > MAX_SHARE_DECOMPRESS_BYTES) {
+                        reader.cancel();
+                        throw new Error('decompressed size limit exceeded');
+                    }
+                    chunks.push(r.value);
+                    return pump();
+                });
+            }
+            return pump().catch(function () { return null; });
+        } catch (e) {
+            return Promise.resolve(null);
+        }
+    }
+
+    function applySharedCode(code, statusLabel) {
+        if (window.TPEditor.getValue() !== code) {
+            suppressSave = true;
+            window.TPEditor.setValue(code);
+            suppressSave = false;
+        }
+        currentSlug = '';
+        $('example-select').value = '';
+        applyExampleState('run', '', '');
+        $('editor-state').textContent = statusLabel || '分享代码';
+        $('pane-run').textContent = '（分享代码已载入，点「▶ 运行」执行）';
+        $('pane-run').classList.add('pg-pane-empty');
+        $('pane-diag').textContent = '（无编译诊断信息）';
+        $('pane-diag').classList.add('pg-pane-empty');
+        $('tab-extra').textContent = '';
+        $('st-timing').textContent = '';
+        $('st-error').textContent = '';
+        resetCPane();
+        switchTab('run');
+    }
+
+    function copyTextToClipboard(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(text).then(function () { return true; }, function () {
+                return fallbackCopy(text);
+            });
+        }
+        return Promise.resolve(fallbackCopy(text));
+    }
+
+    function fallbackCopy(text) {
+        try {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return !!ok;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    var sharing = false;
+    function shareCode() {
+        if (sharing) return Promise.resolve(null);
+        sharing = true;
+        var code = window.TPEditor.getValue();
+        var baseUrl = location.origin + location.pathname;
+        return encodeShareHash(code).then(function (hash) {
+            var url = baseUrl + hash;
+            try { history.replaceState(null, '', url); } catch (e) { }
+            return copyTextToClipboard(url).then(function (copied) {
+                var tooLong = url.length > 2000;
+                if (tooLong) {
+                    setResultState('分享链接偏长（' + url.length + ' 字符）', false);
+                    $('st-error').textContent = 'URL 超过 2000 字符，部分浏览器/网关可能截断';
+                    showToast('注意：分享链接共 ' + url.length + ' 字符（超过 2000），部分浏览器或网关可能截断；服务端短链将在 M4 提供。' +
+                        (copied ? '链接已复制，请提醒对方完整打开。' : '请从地址栏手动复制链接。'), 'warn', 10000);
+                } else if (copied) {
+                    setResultState('分享链接已生成并复制', true);
+                    $('st-error').textContent = '';
+                    showToast('分享链接已复制到剪贴板（' + url.length + ' 字符），可直接发送给他人', 'ok', 4500);
+                } else {
+                    setResultState('分享链接已更新到地址栏', true);
+                    $('st-error').textContent = '';
+                    showToast('当前环境无法自动写入剪贴板，链接已生成在地址栏中，请手动复制地址栏 URL', 'warn', 8000);
+                }
+                return { url: url, copied: copied, length: url.length, tooLong: tooLong };
+            });
+        }).then(function (res) {
+            sharing = false;
+            return res;
+        }, function (err) {
+            sharing = false;
+            showToast('生成分享链接失败：' + String(err), 'err', 6000);
+            return null;
+        });
+    }
+    window.tphpShareLink = shareCode;
+
+    async function initEditor() {
         var initial = DEFAULT_CODE;
         var hadSaved = false;
-        try {
-            var saved = localStorage.getItem(STORAGE_KEY);
-            if (saved && saved.trim()) { initial = saved; hadSaved = true; }
-        } catch (e) { }
+        var shareLoaded = false;
+        var hashFailed = false;
+
+        if (location.hash && (location.hash.indexOf('#s=') === 0 || location.hash.indexOf('#u=') === 0)) {
+            var sh = await decodeShareHash(location.hash);
+            if (sh && typeof sh.code === 'string') {
+                initial = sh.code;
+                shareLoaded = true;
+            } else {
+                hashFailed = true;
+            }
+        }
+
+        if (!shareLoaded) {
+            try {
+                var saved = localStorage.getItem(STORAGE_KEY);
+                if (saved && saved.trim()) { initial = saved; hadSaved = true; }
+            } catch (e) { }
+        }
+
         var saveTimer = null;
         window.TPEditor.init($('editor'), initial, function (val) {
             if (suppressSave || readOnlyExample) return;
@@ -243,13 +433,33 @@
         } catch (e) { }
 
         loadExamplesList().then(function () {
-            if (hadSaved) {
+            if (shareLoaded) {
+                // 分享链接载入不覆盖 localStorage 原有草稿（除非用户随后手动编辑）
+                applySharedCode(initial, '分享代码');
+                setResultState('已从分享链接还原代码（可编辑）', true);
+            } else if (hadSaved) {
                 currentSlug = '';
                 $('example-select').value = '';
                 $('editor-state').textContent = '本地草稿';
             } else {
                 loadExample('hello');
             }
+            if (hashFailed) {
+                showToast('分享链接无效或已损坏，已为你载入本地草稿/默认代码', 'err', 6500);
+            }
+        });
+
+        window.addEventListener('hashchange', function () {
+            if (!location.hash || (location.hash.indexOf('#s=') !== 0 && location.hash.indexOf('#u=') !== 0)) return;
+            decodeShareHash(location.hash).then(function (res) {
+                if (res && typeof res.code === 'string') {
+                    applySharedCode(res.code, '分享代码');
+                    setResultState('已从链接还原分享代码', true);
+                    showToast('已从链接还原分享代码（可编辑）', 'ok', 3500);
+                } else {
+                    showToast('分享链接无效或已损坏', 'err', 5000);
+                }
+            });
         });
     }
 
@@ -317,10 +527,7 @@
         });
     }
 
-    window.tphpShareLink = function () {
-        setResultState('分享链接将在 M3 开放（当前支持 localStorage 自动暂存）', null);
-    };
-
+    $('share-btn').addEventListener('click', function () { shareCode(); });
     $('run-btn').addEventListener('click', runCode);
     $('reset-btn').addEventListener('click', function () {
         loadExample(currentSlug || 'hello');
