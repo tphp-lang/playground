@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TinyPHP Playground — 在线运行 TinyPHP</title>
+    <meta name="description" content="在线编写并运行 TinyPHP 代码：源码编译为原生二进制执行。">
+    <link rel="stylesheet" href="/bunny/bunny.css">
+    <link rel="stylesheet" href="/css/playground.css">
+</head>
+<body>
+<div class="pg-shell">
+    <header class="pg-topbar">
+        <div class="pg-brand">
+            <span class="pg-brand-badge">TP</span>
+            <span>TinyPHP Playground</span>
+            <span class="pg-ver" id="ver-label">…</span>
+        </div>
+        <div class="pg-actions">
+            <span class="pg-hint">Ctrl + Enter 运行</span>
+            <button type="button" class="bny-btn" btn-model="border" id="reset-btn">重置示例</button>
+            <button type="button" class="bny-btn" id="run-btn">▶ 运行</button>
+        </div>
+    </header>
+
+    <main class="pg-main" id="pg-main">
+        <section class="pg-card" id="editor-card">
+            <div class="pg-card-head">
+                <span>main.tp</span>
+                <span id="editor-state">就绪</span>
+            </div>
+            <div class="pg-editor-wrap" id="editor"></div>
+        </section>
+
+        <div class="pg-splitter" id="splitter" title="拖动调整分栏"></div>
+
+        <section class="pg-card" id="output-card">
+            <div class="pg-card-head">
+                <div class="pg-tabs">
+                    <button type="button" class="pg-tab-btn active" data-tab="run">运行输出</button>
+                    <button type="button" class="pg-tab-btn" data-tab="diag">编译诊断</button>
+                    <button type="button" class="pg-tab-btn" data-tab="c">生成的 C</button>
+                </div>
+                <span id="tab-extra"></span>
+            </div>
+            <pre class="pg-pane show" id="pane-run"></pre>
+            <pre class="pg-pane" id="pane-diag"></pre>
+            <pre class="pg-pane" id="pane-c">生成的 C 源码查看将在 M2 开放（见 DESIGN.md）。</pre>
+        </section>
+    </main>
+
+    <footer class="pg-statusbar">
+        <span id="st-result">就绪</span>
+        <span id="st-timing"></span>
+        <span id="st-error"></span>
+        <span style="margin-left:auto" id="st-backend"></span>
+    </footer>
+</div>
+
+<script src="/bunny/bunny.js"></script>
+<script src="/editor/editor.bundle.js"></script>
+<script src="/js/playground.js"></script>
+</body>
+</html>

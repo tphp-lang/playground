@@ -1,0 +1,148 @@
+use Http\Web;
+use Http\Request;
+use Http\Response;
+use Json;
+use function Os\readFile;
+use function Os\getenv;
+
+const PG_VERSION = "0.1.0";
+
+class RunRequest
+{
+    public $code: string = "";
+    public $flags: string[] = [];
+}
+
+// JSON 字符串字面量编码（支持 null 字段由调用方自行拼接）
+function jsonStr($s: string): string
+{
+    $hex = "0123456789abcdef";
+    $out = "\"";
+    $n = $s->length();
+    $i = 0;
+    for (true) {
+        if ($i >= $n) {
+            break;
+        }
+        $b = $s->byteAt($i);
+        if ($b == 34) {
+            $out = $out + "\\\"";
+        } elseif ($b == 92) {
+            $out = $out + "\\\\";
+        } elseif ($b == 10) {
+            $out = $out + "\\n";
+        } elseif ($b == 13) {
+            $out = $out + "\\r";
+        } elseif ($b == 9) {
+            $out = $out + "\\t";
+        } elseif ($b == 8) {
+            $out = $out + "\\b";
+        } elseif ($b == 12) {
+            $out = $out + "\\f";
+        } elseif ($b < 32) {
+            $hi = ($b - ($b % 16)) / 16;
+            $lo = $b % 16;
+            $out = $out + "\\u00" + $hex->substrBytes($hi, 1) + $hex->substrBytes($lo, 1);
+        } else {
+            $out = $out + $s->substrBytes($i, 1);
+        }
+        $i = $i + 1;
+    }
+    return $out + "\"";
+}
+
+function outcomeJson($r: RunOutcome): string
+{
+    $exitStr = "null";
+    $ec = $r->exitCode;
+    if ($ec != null) {
+        $exitStr = strval($ec);
+    }
+    $errStr = "null";
+    $er = $r->error;
+    if ($er != null) {
+        $errStr = jsonStr($er);
+    }
+    $trStr = $r->truncated ? "true" : "false";
+    $okStr = $r->ok ? "true" : "false";
+    return "{" +
+        "\"ok\":" + $okStr +
+        ",\"stdout\":" + jsonStr($r->out) +
+        ",\"runStderr\":" + jsonStr($r->runErr) +
+        ",\"stderr\":" + jsonStr($r->diag) +
+        ",\"exitCode\":" + $exitStr +
+        ",\"compileMs\":" + strval($r->compileMs) +
+        ",\"runMs\":" + strval($r->runMs) +
+        ",\"totalMs\":" + strval($r->totalMs) +
+        ",\"truncated\":" + $trStr +
+        ",\"error\":" + $errStr +
+        "}";
+}
+
+function jsonResp($status: int, $body: string, $headers: string[] = []): Response
+{
+    return new Response($status, $body, "application/json; charset=utf-8", $headers);
+}
+
+function main(): void
+{
+    $rootEnv = getenv("PLAYGROUND_ROOT");
+    $root = $rootEnv != null ? $rootEnv : TPHP_USE;
+    $cfg = loadPgConfig($root);
+
+    Runner::init();
+    Runner::enableUnbuffered();
+    Runner::sweepStale($root);
+
+    $assetsDir = $root + "/assets";
+    $viewFile = $root + "/view/index.html";
+
+    $web = new Web($cfg->port, $assetsDir);
+
+    $web->route("/", function ($req: Request) use ($viewFile): Response {
+        $html = readFile($viewFile) or { "<h1>view/index.html missing</h1>" };
+        return new Response(200, $html, "text/html; charset=utf-8");
+    })->route("/api/run", function ($req: Request) use ($cfg, $root): Response {
+        if ($req->method() != "POST") {
+            return jsonResp(405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", ["Allow: POST"]);
+        }
+        $body = $req->body();
+        if ($body->length() > $cfg->codeLimitBytes + 4096) {
+            $r = new RunOutcome();
+            $r->error = "bad_request";
+            $r->diag = "request body too large";
+            return jsonResp(200, outcomeJson($r));
+        }
+        $parseOk = true;
+        $reqObj: RunRequest = Json::decode($body) or { $parseOk = false; new RunRequest(); };
+        if (!$parseOk) {
+            $bad = new RunOutcome();
+            $bad->error = "bad_request";
+            $bad->diag = "invalid JSON body (expected {code: string, flags?: string[]})";
+            return jsonResp(200, outcomeJson($bad));
+        }
+        $r = Runner::runCode($reqObj->code, $reqObj->flags, $cfg, $root);
+        $headers: string[] = [];
+        if ($r->retryAfter > 0) {
+            $headers->push("Retry-After: " + strval($r->retryAfter));
+        }
+        $errLabel = "ok";
+        $er0 = $r->error;
+        if ($er0 != null) {
+            $errLabel = $er0;
+        }
+        println("[api/run] result=" + $errLabel + " compileMs=" + strval($r->compileMs) + " runMs=" + strval($r->runMs));
+        return jsonResp($r->status, outcomeJson($r), $headers);
+    })->route("/api/version", function ($req: Request): Response {
+        return jsonResp(200, "{\"playground\":" + jsonStr(PG_VERSION) +
+            ",\"tphp\":" + jsonStr(TPHP_VERSION) + "}");
+    })->route("/healthz", function ($req: Request) use ($root): Response {
+        $freeMb = Runner::sandboxFreeMb($root);
+        $active = Runner::activeCount();
+        return jsonResp(200, "{\"ok\":true,\"active\":" + strval($active) +
+            ",\"sandboxFreeMb\":" + strval($freeMb) + "}");
+    });
+
+    println("TinyPHP Playground running on http://localhost:" + strval($cfg->port));
+    $web->run();
+}

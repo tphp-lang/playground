@@ -1,0 +1,85 @@
+use Json;
+use function Os\readFile;
+use function Os\getenv;
+
+// playground 运行配置（DESIGN 5.7 + tphpBin/tphpMain 编译器定位）
+class PgConfig
+{
+    public $port: int = 8080;
+    public $compileTimeoutMs: int = 10000;
+    public $runTimeoutMs: int = 5000;
+    public $maxConcurrent: int = 2;
+    public $outputLimitBytes: int = 65536;
+    public $codeLimitBytes: int = 16384;
+    public $rateLimitPerMin: int = 10;
+    public $trustedProxy: bool = false;
+    public $cgenCacheMax: int = 64;
+    public $cgenCacheMaxBytes: int = 16777216;
+
+    // 编译器调用方式：默认直接调用 PATH 中的 tphp；
+    // 若 tphpMain 非空，则命令为 [tphpBin, tphpMain, "build", ...]（php + main.php 源码编译器模式）
+    public $tphpBin: string = "tphp";
+    public $tphpMain: string = "";
+    public $compiler: string = "tcc";
+}
+
+function pgParseInt($s: string): int
+{
+    $v = 0;
+    $n = $s->length();
+    for ($i = 0; $i < $n; $i++) {
+        $b = $s->byteAt($i);
+        if ($b >= 48 && $b <= 57) {
+            $v = $v * 10 + ($b - 48);
+        }
+    }
+    return $v;
+}
+
+function loadPgConfig($root: string): PgConfig
+{
+    $cfg = new PgConfig();
+    $file = $root + "/playground.json";
+    $raw = readFile($file) or { "" };
+    if ($raw != "") {
+        $parsed: PgConfig = Json::decode($raw) or { $cfg };
+        $cfg = $parsed;
+    }
+    $envPort = getenv("PLAYGROUND_PORT");
+    if ($envPort != null && $envPort != "") {
+        $p = $envPort;
+        $cfg->port = pgParseInt($p);
+    }
+    $envBin = getenv("PLAYGROUND_TPHP_BIN");
+    if ($envBin != null && $envBin != "") {
+        $cfg->tphpBin = $envBin;
+    }
+    $envMain = getenv("PLAYGROUND_TPHP_MAIN");
+    if ($envMain != null) {
+        $cfg->tphpMain = $envMain;
+    }
+    $envMax = getenv("PLAYGROUND_MAX_CONCURRENT");
+    if ($envMax != null && $envMax != "") {
+        $m = $envMax;
+        $cfg->maxConcurrent = pgParseInt($m);
+    }
+    $envRt = getenv("PLAYGROUND_RUN_TIMEOUT_MS");
+    if ($envRt != null && $envRt != "") {
+        $v = $envRt;
+        $cfg->runTimeoutMs = pgParseInt($v);
+    }
+    $envCt = getenv("PLAYGROUND_COMPILE_TIMEOUT_MS");
+    if ($envCt != null && $envCt != "") {
+        $v2 = $envCt;
+        $cfg->compileTimeoutMs = pgParseInt($v2);
+    }
+    $envOl = getenv("PLAYGROUND_OUTPUT_LIMIT_BYTES");
+    if ($envOl != null && $envOl != "") {
+        $v3 = $envOl;
+        $cfg->outputLimitBytes = pgParseInt($v3);
+    }
+    if ($cfg->maxConcurrent < 1) {
+        $cfg->maxConcurrent = 1;
+    }
+    return $cfg;
+}

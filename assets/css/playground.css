@@ -1,0 +1,177 @@
+/* Playground 布局与主题（加载在 bunny.css 之后，复用 bunny 变量与组件类） */
+html.dark {
+    --pg-bg: #12131c;
+    --pg-panel: #1b1d28;
+    --pg-border: #2a2d3d;
+    --pg-text: #e5e9f0;
+    --pg-muted: #8b93ab;
+    --pg-accent: #4f8cff;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--pg-bg, #12131c);
+    color: var(--pg-text, #e5e9f0);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.pg-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.pg-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--pg-border);
+    background: #161823;
+    flex-shrink: 0;
+}
+
+.pg-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 17px;
+    font-weight: 600;
+}
+
+.pg-brand-badge {
+    background: var(--pg-accent);
+    color: #fff;
+    font-weight: 700;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 13px;
+}
+
+.pg-ver {
+    font-size: 12px;
+    color: var(--pg-muted);
+    font-weight: 400;
+}
+
+.pg-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.pg-hint {
+    font-size: 12px;
+    color: var(--pg-muted);
+    margin-right: 6px;
+}
+
+.pg-main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: var(--pg-left, 1fr) 6px var(--pg-right, 1fr);
+    min-height: 0;
+    padding: 12px;
+    gap: 0;
+}
+
+.pg-splitter {
+    cursor: col-resize;
+    background: transparent;
+    border-radius: 3px;
+}
+.pg-splitter:hover { background: rgba(79, 140, 255, 0.25); }
+
+.pg-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--pg-panel);
+    border: 1px solid var(--pg-border);
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.pg-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--pg-border);
+    background: #202330;
+    font-size: 13px;
+    color: var(--pg-muted);
+    flex-shrink: 0;
+}
+
+.pg-tabs {
+    display: flex;
+    gap: 6px;
+}
+
+.pg-tab-btn {
+    background: transparent;
+    color: var(--pg-muted);
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 3px 10px;
+    font-size: 12px;
+    cursor: pointer;
+}
+.pg-tab-btn:hover { color: var(--pg-text); }
+.pg-tab-btn.active {
+    color: var(--pg-text);
+    background: #2c3042;
+    border-color: var(--pg-border);
+}
+
+.pg-editor-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+.pg-editor-wrap .cm-editor { height: 100%; }
+
+.pg-pane {
+    display: none;
+    flex: 1;
+    margin: 0;
+    padding: 12px 14px;
+    overflow: auto;
+    font-family: Consolas, "Cascadia Code", "JetBrains Mono", monospace;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #d8dee9;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+.pg-pane.show { display: block; }
+.pg-pane-empty { color: var(--pg-muted); }
+
+.pg-statusbar {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 7px 18px;
+    border-top: 1px solid var(--pg-border);
+    background: #161823;
+    font-size: 12px;
+    color: var(--pg-muted);
+    flex-shrink: 0;
+}
+.pg-status-ok { color: #34d399; }
+.pg-status-err { color: #f87171; }
+
+@media (max-width: 860px) {
+    .pg-main {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr 6px 1fr;
+        padding: 8px;
+    }
+    .pg-hint { display: none; }
+}

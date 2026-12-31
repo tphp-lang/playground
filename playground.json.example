@@ -1,0 +1,15 @@
+{
+  "port": 8080,
+  "compileTimeoutMs": 10000,
+  "runTimeoutMs": 5000,
+  "maxConcurrent": 2,
+  "outputLimitBytes": 65536,
+  "codeLimitBytes": 16384,
+  "rateLimitPerMin": 10,
+  "trustedProxy": false,
+  "cgenCacheMax": 64,
+  "cgenCacheMaxBytes": 16777216,
+  "tphpBin": "tphp",
+  "tphpMain": "",
+  "compiler": "tcc"
+}

@@ -1,0 +1,8 @@
+build/
+sandbox/
+cache/
+*.exe
+playground
+node_modules/
+tools/editor/node_modules/
+playground.json
