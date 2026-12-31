@@ -22,7 +22,7 @@
 
 - **M1 最小闭环**：单页编辑 + 运行 + 输出（stdout/stderr/退出码/耗时）
 - **M2 内容**：内置示例库、**生成的 C 源码 Tab**（TinyPHP 特色）、编译参数（白名单）
-- **M3 体验**：TinyPHP 语法高亮与补全（移植 vscode-tinyphp）、URL/localStorage 分享
+- **M3 体验**：TinyPHP 轻量语法高亮、URL/localStorage 分享（不做补全与片段引擎）
 - **M4 安全**：沙箱强化（isolate）、并发与限流（**公网部署前必须完成**）
 
 **范围决策（显式）**：
@@ -38,7 +38,7 @@
 ```text
 浏览器
   ├─ view/index.html        bunny.ui 组件 + HTMX（页面级交互）
-  ├─ assets/editor.bundle.js  CodeMirror 6 装配 + TinyPHP 语言模式/补全
+  ├─ assets/editor.bundle.js  CodeMirror 6 装配 + TinyPHP 轻量语言高亮
   └─ POST /api/run ────────► TinyPHP 后端（main.tp）
                                ├─ 路由：页面 / API / 示例白名单
                                └─ runner：临时目录 → tphp build → 执行 → 收集 → 清理
@@ -59,7 +59,7 @@
 │ 顶栏  Logo「TinyPHP Playground」  [示例 ▾]  [运行] [分享] │  ← Grid + Button + Select
 ├──────────────────────────────┬───────────────────────────┤
 │ 编辑区（CodeMirror 6）        │ 输出区（Tabs）            │  ← bunny Tabs
-│  - TinyPHP 高亮/补全          │  ├ 运行输出（stdout/err） │
+│  - TinyPHP 轻量高亮           │  ├ 运行输出（stdout/err） │
 │  - 行号、括号匹配              │  ├ 生成的 C               │  ← bny-code 展示
 │                              │  └ 编译诊断               │
 ├──────────────────────────────┴───────────────────────────┤
@@ -302,23 +302,16 @@ POST /api/run
 
 - **CodeMirror 6**（`@codemirror/language` + `@codemirror/view` + `@codemirror/autocomplete`），
   `bun build` 打包为单文件 `assets/editor/editor.bundle.js`（源码 `tools/editor/src.js` + `lang.js`）。
-- **TinyPHP 语言支持移植自 vscode-tinyphp（M3 已实现）**：
-  - 词表提取：`tools/extract-lang.mjs` 从 `tinyphp-parser.ts` 提取 `keywordDocs` /
-    `functionDocs` / `preprocessorDocs` / `cInteropDocs` 并合并 `snippets/tinyphp.json`
-    与 `language-configuration.json`，生成静态 `tools/editor/lang-data.json` 随仓库提交，
-    打包不依赖外部仓库；提取得 62 关键字、17 类型词、13 内置函数、29 片段；
-  - 高亮：自定义 CM6 `StreamLanguage`（`tools/editor/lang.js`）——覆盖 name-first
-    `$name: type`、函数名/类名/`->` 成员/`::` 常量、类型注解（含 `?T`、`!T`、数组类型）、
-    命名空间路径、heredoc/nowdoc 跨行状态、预处理指令与 `<头文件>`/`#[export]`、管道 `|>`、
-    `##`、`..` 范围（不误吞点）、`or`/`ERR`/`C_` 常量；字符串与注释内关键字不误判；
-    排除规范外 `while`/`foreach`/`echo`/`switch`/`try` 关键字；配 `tokenTable` 精确映射 Lezer tags；
-  - 补全：CM6 `autocompletion`（`activateOnTyping: true`，`Ctrl+Space` 手动唤起）——
-    关键字/类型/内置函数（带 `name(${})` 光标定位与说明）/常量/预处理指令/片段；
-    LSP 片段经转换（choice 取默认、`\\$` 与 `\\\\` 反转义、`${0:$1}` 归 `${0}`）后交
-    CM6 `snippet()`；同名关键字与片段合并为单条（回车直接展开骨架）；另附当前文档定义的
-    函数/类型/变量名补全（`$` 前缀补变量、`#` 前缀补预处理）；右侧 `info` 面板显示去标记预览与说明；
-  - 语言配置：`//` 与 `/* */` 注释切换、`closeBrackets`（`()`/`[]`/`{}`/引号自动闭合与成对删除，
-    `brackets` 传开放括号字符串数组）、4 空格缩进与按 `{}` 层级缩进、括号匹配、暗色补全/说明面板主题。
+- **轻量语法高亮（M3 已实现，按第十二节用户裁决精简）**：
+  - 自定义 CM6 `StreamLanguage`（`tools/editor/lang.js` 纯高亮模块，无外部词表/JSON 依赖）——
+    关键字与类型词对齐 TinyPHP 规范（参考 vscode-tinyphp 分类内联常量化），覆盖 name-first
+    `$name: type`、函数名/类名/`->` 成员/`::` 常量、类型注解（含 `?T`、`!T`）、命名空间路径、
+    heredoc/nowdoc 跨行状态、预处理指令与 `<头文件>`/`#[export]`、管道 `|>`、`..` 范围、
+    `or`/`ERR`/`C_` 常量；字符串与注释内关键字不误判；排除规范外 `while`/`foreach`/`echo`/`switch` 关键字；
+    配 `tokenTable` 精确映射 Lezer tags；
+  - 基础编辑体验：行号、`//` 与 `/* */` 注释切换（`Ctrl+/`）、`closeBrackets`（`()`/`[]`/`{}`/
+    引号自动闭合与成对删除，`brackets` 传开放括号字符串数组）、4 空格缩进与按 `{}` 层级缩进、括号匹配；
+  - **不做自动补全弹窗、代码片段引擎与 info 文档面板**（`editor.bundle.js` 约 316KB）。
 - 状态保存：localStorage 自动暂存（刷新不丢，300ms 防抖）。
 - **分享的两层形态**：M3 = **纯前端 URL hash**（零后端、代码不进服务端）：
   - 编码格式：默认 `#s=` + base64url(deflate-raw(UTF-8 代码))，使用浏览器原生
@@ -459,10 +452,10 @@ playground/
 | --- | --- | --- |
 | **M1** | 单页 + CM6 编辑 + 运行 + 输出/诊断 + runner（L1 沙箱 + **C 互操作禁用**） | 无 |
 | **M2** | 示例库、生成 C Tab、`--cc` 选择 UI、状态栏指标 | M1 |
-| **M3** | 语法高亮/补全（vscode-tinyphp 移植）、localStorage/URL hash 分享 | M2 |
-| **M4** | isolate 沙箱、IP 限流与配额、服务端 `/api/share` 短链 | **公网部署前** |
+| **M3** | 轻量语法高亮、localStorage/URL hash 分享（精简裁决见第十二节） | M2 |
+| **M4** | isolate 沙箱、IP 限流与配额、服务端 `/api/share` 短链 | **公网部署前**（暂缓） |
 
-> 进度：M1、M2、M3 已完成并通过测试；M4 待启动（公网部署前必须完成）。
+> 进度：M1、M2、M3（轻量高亮 + URL 分享形态）已完成并收口；M4 按用户决定暂停（公网开放前须先完成 M4）。
 
 ## 十二、决策记录（已拍板）
 
@@ -471,3 +464,11 @@ playground/
 3. **C 互操作安全**：**用户代码一律禁用 C 互操作**（`#include`/`#flag`/`#pkgconfig`/
    `extern`/`C_`），`--cflag` 不开放（见 5.2.1，M1 即实施）；
 4. **部署形态**：**独立部署站点**（不挂到 web-site 子路由）。
+5. **编辑器语法支持轻量化（2026-12-31 用户裁决）**：只保留轻量 TinyPHP 语法高亮与自动闭合
+   括号/缩进等基础编辑能力，移除自动补全弹窗、代码片段/info 面板及词表提取脚本（`editor.bundle.js`
+   由约 380KB 回落至约 316KB，降低维护面）；URL hash 分享保持不变；
+6. **M4 节奏（2026-12-31 用户裁决）**：M4（isolate 沙箱、IP 限流与配额、服务端短链）**先暂停**，
+   以当前内网/可信环境形态先行收口；后续公网开放前再恢复并完成 M4（调研结论：Linux 特权
+   Docker 容器中 `ioi/isolate` 需 `isolate` 系统用户与 `/etc/subuid`、`/etc/subgid` 映射、`pkg-config` 与
+   `linux-libc-dev`/`libsystemd-dev` 构建依赖；运行参数宜全用长选项等号形式，`--dir=<in>=<out>:rw`
+   挂载沙箱目录，`--meta` 文件以 `status:TO`/`exitcode:` 区分超时与正常退出，默认不共享网络已实测生效）。

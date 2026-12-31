@@ -278,44 +278,6 @@ const hl = await evalJs(`(() => {
 check(hl.totalSpans >= 8 && hl.meta && hl.header && hl.meta !== hl.header && hl.kw && hl.fn && hl.type && new Set([hl.kw, hl.fn, hl.type]).size === 3,
   'M3 syntax highlighter applies distinct tag classes to directive/header/keyword/function/type', JSON.stringify(hl));
 
-async function typeChars(str) {
-  for (const ch of str) {
-    await send('Input.dispatchKeyEvent', { type: 'char', text: ch, key: ch });
-  }
-}
-
-// 显式补全弹窗 + 文档说明面板（CM6 列表为虚拟渲染，全量词表覆盖由 Node 单测断言）
-await evalJs(`window.TPEditor.setValue(''); window.TPEditor.setCursor(0); window.TPEditor.focus(); window.TPEditor.openCompletion()`);
-check(await waitUntil(`document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel').length > 15`, 8000), 'explicit completion popup opens with options');
-const compLabels = await evalJs(`Array.from(document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel')).map(e => e.textContent)`);
-check(compLabels.includes('function') && compLabels.includes('class'),
-  'completion list renders keyword options (full list checked in unit test)', compLabels.slice(0, 15).join(','));
-
-// 真实键盘输入 "main" 过滤片段 → 按 Enter 展开完整入口骨架
-await typeChars('main');
-check(await waitUntil(`Array.from(document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel')).some(e => e.textContent === 'main')`, 8000), 'typing main filters completion to main snippet');
-const infoText = await evalJs(`(document.querySelector('.cm-completionInfo') || {}).textContent || ''`);
-check(infoText.includes('function main'), 'completion info documentation panel shows selected option info', infoText.slice(0, 60));
-const shotComp = await shot('pg-m3-completion.png');
-console.log('SCREENSHOT ' + shotComp);
-
-await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-check(await waitUntil(`window.TPEditor.getValue().includes('function main(): void')`, 8000), 'pressing Enter accepts main snippet into editor');
-const snippetVal = await evalJs(`window.TPEditor.getValue()`);
-check(snippetVal.includes('function main(): void {') && !snippetVal.includes('\\$') && !snippetVal.includes('${1'),
-  'main snippet expands clean main skeleton (LSP placeholders converted)', JSON.stringify(snippetVal));
-
-// 输入触发自动补全（真实 char 键盘输入）
-await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-await evalJs(`window.TPEditor.setValue(''); window.TPEditor.setCursor(0); window.TPEditor.focus()`);
-await typeChars('pri');
-check(await waitUntil(`Array.from(document.querySelectorAll('.cm-tooltip-autocomplete .cm-completionLabel')).some(e => e.textContent === 'print')`, 8000),
-  'typing "pri" auto-triggers completion with print candidate');
-await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-
 // 自动闭合括号与删除（覆盖 closeBrackets 扩展真实事件路径）
 await evalJs(`window.TPEditor.setValue(''); window.TPEditor.setCursor(0); window.TPEditor.focus()`);
 await send('Input.dispatchKeyEvent', { type: 'char', text: '(', key: '(' });

@@ -18,8 +18,7 @@ tphp build . -o playground
 
 打开 `http://localhost:8080`：
 
-- 左侧编辑 TinyPHP 代码（name-first 语法高亮、输入自动补全、`Ctrl+Enter` 运行，
-  代码自动暂存 localStorage）；
+- 左侧编辑 TinyPHP 代码（name-first 轻量语法高亮、`Ctrl+Enter` 运行，代码自动暂存 localStorage）；
 - 点顶栏「分享」或按 `Ctrl/Cmd+S` 生成压缩后的 URL 分享链接并复制剪贴板；
 - 顶栏「示例」下拉可载入内置示例；`display` 类示例（如 HTTP 服务器）默认只读展示，
   可点「转为可编辑副本」解除只读后自行运行；
@@ -41,13 +40,9 @@ tphp build . -o playground
 | --- | --- |
 | `Ctrl/Cmd + Enter` | 运行当前代码 |
 | `Ctrl/Cmd + S` | 生成分享链接并复制（拦截浏览器默认保存对话框） |
-| `Ctrl + Space` | 手动唤起补全（输入标识符字符时也会自动提示） |
-| `Enter`（补全选中时） | 接受选中补全项；同名关键字带片段时直接展开骨架代码 |
-| `Tab` / `Shift + Tab` | 在已展开片段的占位字段间前进/后退；无活动片段时用于缩进 |
-| `Esc` | 关闭补全浮窗 |
 | `Ctrl + /` | 切换行注释（`//`） |
 
-自动括号/引号闭合、行号与括号匹配已开启；输入 `#` 可补全预处理指令（`#include`/`#flag`/`#if` 等），输入 `$` 可补全当前文档已出现的变量名。词表与片段面向 TinyPHP 规范（name-first 声明、17 种类型词、13 个内置函数、预定义常量与 29 个代码片段），不以 PHP 的 `while`/`foreach`/`echo`/`switch` 作关键字补全。
+编辑器提供**轻量语法高亮**（关键字、内置类型、字符串/heredoc、注释、数字、预处理指令、`name-first` 类型注解、命名空间与成员名区分着色，遵循 TinyPHP 规范而非 PHP 词表）以及自动闭合括号/引号、括号匹配、行号和 4 空格缩进。为保持轻量，**不提供自动补全弹窗与代码片段引擎**。
 
 ### 分享链接规则与限制
 
@@ -145,15 +140,12 @@ php tools/gen-examples.php
 # 后端黑盒测试（M1 契约 + 示例白名单 + cgen 缓存/并发/LRU/截断）
 php tests/test-api.php
 
-# 编辑器高亮/补全/片段纯逻辑单元测试（Node 24+ 直接运行，无需浏览器）
+# 编辑器语法高亮纯逻辑单元测试（Node 24+ 直接运行，无需浏览器）
 node tests/test-editor-lang.mjs
 
 # 前端真实浏览器 E2E（需本机 Edge/Chrome 与 Node 24+）
 node tests/test-e2e.mjs
 
-# 修改编辑器高亮/补全源码后重打前端 bundle（需 bun；装配源码在 lang.js 与 src.js）
+# 修改编辑器高亮源码后重打前端 bundle（需 bun；源码在 tools/editor/lang.js 与 src.js）
 cd tools/editor && bun install && bun build src.js --outfile ../../assets/editor/editor.bundle.js --minify --target=browser
-
-# 若 vscode-tinyphp 词表更新，重新生成 lang-data.json（默认取 ../vscode-tinyphp，可传路径参数）
-node tools/extract-lang.mjs
 ```
