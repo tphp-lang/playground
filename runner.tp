@@ -18,6 +18,7 @@ extern fn C_pg_dir_age_sec($path: voidptr): int;
 extern fn C_pg_write_text($path: voidptr, $content: voidptr): int;
 extern fn C_pg_mkdir_p($path: voidptr): int;
 extern fn C_pg_enable_unbuffered_env(): void;
+extern fn C_pg_wall_sec(): int;
 
 class RunOutcome
 {

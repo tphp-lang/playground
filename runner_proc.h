@@ -138,6 +138,10 @@ static int pg_seq(void) {
     return v > 1000 ? v : v + 10000;
 }
 
+static int pg_wall_sec(void) {
+    return (int)time(NULL);
+}
+
 static void pg_enable_unbuffered_env(void) {
 #ifdef _WIN32
     _putenv("TPHP_UNBUFFERED=1");

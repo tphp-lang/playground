@@ -183,12 +183,15 @@ check(($hj['ok'] ?? false) === true, 'GET /healthz returns ok');
 $vj = json_decode($b, true);
 check(!empty($vj['tphp']) && !empty($vj['playground']), 'GET /api/version has versions');
 
-[$st, $b] = httpReq($base, 'GET', '/');
+[$st, $b, $h] = httpReq($base, 'GET', '/');
 check($st === 200 && strpos($b, 'TinyPHP Playground') !== false && strpos($b, 'example-select') !== false, 'GET / returns playground html with example select');
 check(strpos($b, 'cc-select') === false && strpos($b, 'pane-c') === false && strpos($b, 'prism') === false, 'HTML has NO compiler dropdown and NO generated-C pane/prism');
+check(strpos($b, '__PG_BUST__') === false && preg_match('#/js/playground\\.js\\?v=\\d+#', $b) === 1 && strpos($h['cache-control'] ?? '', 'no-cache') !== false, 'HTML asset URLs carry cache-busting ?v= and Cache-Control no-cache');
 
-[, $b] = httpReq($base, 'GET', '/js/playground.js');
-check(strpos($b, '/api/cgen') === false && strpos($b, 'cc-select') === false, 'playground.js has no /api/cgen or compiler selector logic');
+[, $b, $h] = httpReq($base, 'GET', '/js/playground.js?v=12345');
+check(strpos($b, '/api/cgen') === false && strpos($b, 'cc-select') === false && strpos($h['cache-control'] ?? '', 'no-cache') !== false && strpos($h['content-type'] ?? '', 'javascript') !== false, 'playground.js (with ?v= query) served fresh JS with no-cache');
+[, , $hb] = httpReq($base, 'GET', '/editor/editor.bundle.js?v=12345');
+check(strpos($hb['cache-control'] ?? '', 'no-cache') !== false && strpos($hb['content-type'] ?? '', 'javascript') !== false, 'editor.bundle.js (with ?v= query) served as JS with no-cache');
 [$st] = httpReq($base, 'GET', '/prismjs/prism.js');
 check($st === 404, 'removed prism asset returns 404');
 [$st] = httpReq($base, 'GET', '/api/cgen');

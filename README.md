@@ -7,13 +7,18 @@
 
 ## 构建与启动
 
-```bash
-# 1) 构建后端可执行文件（目录输入自动收集后端 .tp；examples/ 经 tphp.json ignore 排除）
-tphp build . -o playground
+在项目根目录运行（需使用支持目录输入读取 `tphp.json` `ignore` 的 TinyPHP 编译器版本）：
 
-# 2) 启动站点（运行目录需保留 view/、assets/ 与 examples/）
+```bash
+# 方式一：直接编译并运行（自动收集根目录后端 .tp 生成 main.exe 并启动）
+tphp run .
+
+# 方式二：先构建可执行文件再运行
+tphp build . -o playground
 ./playground            # Windows: ./playground.exe
 ```
+
+运行目录需保留 `view/`、`assets/` 与 `examples/`（在项目根直接启动时会自动识别当前目录为资源根；若把二进制拷到别处运行，可设环境变量 `PLAYGROUND_ROOT` 指定资源目录）。
 
 打开 `http://localhost:8080`：
 

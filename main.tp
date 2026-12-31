@@ -229,12 +229,30 @@ function main(): void
 
     $assetsDir = $root + "/assets";
     $viewFile = $root + "/view/index.html";
+    $jsFile = $assetsDir + "/js/playground.js";
+    $cssFile = $assetsDir + "/css/playground.css";
+    $bundleFile = $assetsDir + "/editor/editor.bundle.js";
+    $bust = strval(C_pg_wall_sec());
 
     $web = new Web($cfg->port, $assetsDir);
 
-    $web->route("/", function ($req: Request) use ($viewFile): Response {
+    // 自家页面与 JS/CSS 禁用浏览器长周期缓存（civetweb 静态文件默认 max-age=3600，
+    // 改版后易让浏览器拿到旧 JS 与新 HTML 不匹配导致脚本中断）：
+    // 1) HTML 内自家资源 URL 注入本次启动时间戳 ?v=...，强制替换浏览器已缓存的旧 URL；
+    // 2) 响应加 Cache-Control: no-cache，后续每次访问都向服务器重取最新文件。
+    $web->route("/", function ($req: Request) use ($viewFile, $bust): Response {
         $html = readFile($viewFile) or { "<h1>view/index.html missing</h1>" };
-        return new Response(200, $html, "text/html; charset=utf-8");
+        $html = $html->replace("__PG_BUST__", $bust);
+        return new Response(200, $html, "text/html; charset=utf-8", ["Cache-Control: no-cache"]);
+    })->route("/js/playground.js", function ($req: Request) use ($jsFile): Response {
+        $txt = readFile($jsFile) or { "console.error('playground.js missing');" };
+        return new Response(200, $txt, "application/javascript; charset=utf-8", ["Cache-Control: no-cache"]);
+    })->route("/css/playground.css", function ($req: Request) use ($cssFile): Response {
+        $txt = readFile($cssFile) or { "" };
+        return new Response(200, $txt, "text/css; charset=utf-8", ["Cache-Control: no-cache"]);
+    })->route("/editor/editor.bundle.js", function ($req: Request) use ($bundleFile): Response {
+        $txt = readFile($bundleFile) or { "console.error('editor.bundle.js missing');" };
+        return new Response(200, $txt, "application/javascript; charset=utf-8", ["Cache-Control: no-cache"]);
     })->route("/api/run", function ($req: Request) use ($cfg, $root): Response {
         if ($req->method() != "POST") {
             return jsonResp(405, "{\"ok\":false,\"error\":\"method_not_allowed\"}", ["Allow: POST"]);
