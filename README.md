@@ -20,6 +20,44 @@ tphp build . -o playground
 
 运行目录需保留 `view/`、`assets/` 与 `examples/`（在项目根直接启动时会自动识别当前目录为资源根；若把二进制拷到别处运行，可设环境变量 `PLAYGROUND_ROOT` 指定资源目录）。
 
+## Linux 服务器部署（含交叉编译）
+
+交叉编译出的 `main.bin` 只是**后端站点程序**；访客提交的代码还需要**服务器上的 Linux 版 `tphp` 编译器**实时编译执行。Windows 上的 `tphp.exe` 不能放到 Linux 服务器里运行。只上传 `main.bin` 而服务器没有 Linux `tphp`，运行请求会报编译器启动失败（`internal`，诊断中提示 `exec failed for 'tphp'`）。
+
+1. 本地交叉编译后端（生成静态链接的 Linux ELF）：
+
+   ```bash
+   tphp build . -os linux -o main.bin
+   ```
+
+2. 在 Linux 服务器上准备 Linux 版编译器：下载 TinyPHP Linux 发行包（如 `tphp-linux-x86_64.zip`），完整解压到如 `/opt/tphp`（**必须保留发行包内的 `tphp` 同级 `lib/`、`runtime/`、`tcc/` 目录**），并赋予执行权限 `chmod +x /opt/tphp/tphp`。
+
+3. 上传站点文件到部署目录（如 `/srv/playground`）：`main.bin`、`view/`、`assets/`、`examples/`。
+
+4. 在 `/srv/playground/playground.json` 配置**绝对路径**编译器（避免 systemd/面板后台进程 `PATH` 精简找不到命令）：
+
+   ```json
+   {
+     "port": 8080,
+     "tphpBin": "/opt/tphp/tphp",
+     "compiler": "tcc",
+     "maxConcurrent": 2
+   }
+   ```
+
+   若希望默认走 PATH 中的 `tphp`，请确保运行 `main.bin` 的进程环境 `PATH` 包含 `/opt/tphp`（例如 systemd service 中设置 `Environment="PATH=/opt/tphp:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"` 与 `WorkingDirectory=/srv/playground`）。
+
+5. 启动并验证：
+
+   ```bash
+   cd /srv/playground
+   PLAYGROUND_ROOT=/srv/playground ./main.bin
+   # 另开终端检查：
+   curl http://127.0.0.1:8080/healthz    # ok:true，且 sandboxFreeMb > 0
+   ```
+
+> **安全提醒**：当前沙箱为 L1 级（仅适合内网/可信环境）。直接放到公网后，任何人都能在你的服务器上编译执行 TinyPHP 代码（C 互操作虽已禁用，但仍可使用标准库文件/进程/网络能力）。公网访问前请先用反向代理做访问限制（如 Nginx `auth_basic` 密码认证或 IP 白名单，把配置放在 `location /` 内），待完成 M4（isolate 沙箱与 IP 限流）后再对外开放。
+
 打开 `http://localhost:8080`：
 
 - 左侧编辑 TinyPHP 代码（name-first 轻量语法高亮、`Ctrl+Enter` 运行，代码自动暂存 localStorage）；

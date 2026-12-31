@@ -237,6 +237,31 @@ check($j['error'] === 'bad_request', 'code > 16KB rejected');
 $j = json_decode($b, true);
 check($j['error'] === 'bad_request', 'malformed JSON returns bad_request');
 
+// 编译器命令不可启动（非 PATH 内有效程序）时返回明确诊断，不静默空白
+$badPort = $port + 7;
+$envBad = $env;
+$envBad['PLAYGROUND_PORT'] = (string)$badPort;
+$envBad['PLAYGROUND_TPHP_BIN'] = $tmp . '/nonexistent-tphp-compiler.exe';
+$badLog = $tmp . '/server-bad.log';
+$lfBad = fopen($badLog, 'w');
+$procBad = proc_open([$exe], [0 => ['file', $isWin ? 'NUL' : '/dev/null', 'r'], 1 => $lfBad, 2 => $lfBad], $pipesBad, $workRoot, $envBad);
+for ($i = 0; $i < 50; $i++) {
+    [$st] = httpReq("127.0.0.1:$badPort", 'GET', '/healthz');
+    if ($st === 200) break;
+    usleep(100000);
+}
+[, $jBad] = apiRun("127.0.0.1:$badPort", ['code' => 'function main(): void { println("x"); }']);
+check(($jBad['error'] ?? '') === 'internal' && ($jBad['diag'] ?? $jBad['stderr'] ?? '') !== '' && strlen($jBad['stderr'] ?? '') > 0, 'missing compiler binary gives internal error with non-empty diagnostic text', json_encode($jBad));
+if (is_resource($procBad)) {
+    $stB = proc_get_status($procBad);
+    if ($stB['running']) {
+        if ($isWin) runCmd(['taskkill', '/PID', (string)$stB['pid'], '/T', '/F']);
+        else runCmd(['kill', '-9', (string)$stB['pid']]);
+    }
+    proc_close($procBad);
+}
+if (is_resource($lfBad)) fclose($lfBad);
+
 echo "[4/4] examples whitelist & concurrency gate ...\n";
 [$st, $b] = httpReq($base, 'GET', '/api/examples');
 $list = json_decode($b, true);

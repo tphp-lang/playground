@@ -175,7 +175,11 @@
 
             if (res.status === 429) {
                 switchTab('diag');
-            } else if (d.error === 'compile_error' || d.error === 'compile_timeout') {
+            } else if (d.error === 'compile_error' || d.error === 'compile_timeout' || d.error === 'internal') {
+                if (d.error === 'internal' && diag !== '') {
+                    var firstLine = diag.split('\n')[0];
+                    $('st-error').textContent = firstLine.length > 120 ? firstLine.slice(0, 120) + '…' : firstLine;
+                }
                 switchTab('diag');
             } else {
                 switchTab('run');

@@ -34,6 +34,7 @@
 #include <time.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -116,7 +117,11 @@ static int pg_free_mb(const char *path) {
     }
     return -1;
 #else
-    (void)path;
+    struct statvfs vfs;
+    if (path != NULL && statvfs(path, &vfs) == 0) {
+        unsigned long long bytes = (unsigned long long)vfs.f_bavail * (unsigned long long)vfs.f_frsize;
+        return (int)(bytes / (1024ULL * 1024ULL));
+    }
     return -1;
 #endif
 }
@@ -421,18 +426,21 @@ static int pg_run(void *ctx_ptr, const char *workdir, int timeout_ms, int max_by
     CloseHandle(rErr);
     if (hNull != INVALID_HANDLE_VALUE) CloseHandle(hNull);
 #else
-    int pOut[2] = { -1, -1 }, pErr[2] = { -1, -1 };
-    if (pipe(pOut) != 0 || pipe(pErr) != 0) {
+    int pOut[2] = { -1, -1 }, pErr[2] = { -1, -1 }, pExec[2] = { -1, -1 };
+    if (pipe(pOut) != 0 || pipe(pErr) != 0 || pipe(pExec) != 0) {
         free(outBuf); free(errBuf);
         return 2;
     }
+    /* FD_CLOEXEC：execvp 成功时内核自动关闭写端，父进程读到 EOF；失败时子进程写入 errno */
+    (void)fcntl(pExec[1], F_SETFD, FD_CLOEXEC);
     pid_t pid = fork();
     if (pid < 0) {
-        close(pOut[0]); close(pOut[1]); close(pErr[0]); close(pErr[1]);
+        close(pOut[0]); close(pOut[1]); close(pErr[0]); close(pErr[1]); close(pExec[0]); close(pExec[1]);
         free(outBuf); free(errBuf);
         return 2;
     }
     if (pid == 0) {
+        close(pExec[0]);
         setpgid(0, 0);
         if (workdir != NULL && workdir[0] != '\0') (void)chdir(workdir);
         int nd = open("/dev/null", O_RDONLY);
@@ -443,10 +451,44 @@ static int pg_run(void *ctx_ptr, const char *workdir, int timeout_ms, int max_by
         if (nd > 2) close(nd);
         c->args[c->n] = NULL;
         execvp(c->args[0], c->args);
+        /* execvp 失败：仅使用无锁 write 写错误说明到 stderr 与 exec 回报管道 */
+        int execErr = errno;
+        static const char msg1[] = "exec failed for '";
+        static const char msg2[] = "' (command not found or not executable in PATH)";
+        (void)write(2, msg1, sizeof(msg1) - 1);
+        (void)write(2, c->args[0], strlen(c->args[0]));
+        (void)write(2, msg2, sizeof(msg2) - 1);
+        (void)write(pExec[1], &execErr, sizeof(execErr));
         _exit(127);
     }
     setpgid(pid, pid);
-    close(pOut[1]); close(pErr[1]);
+    close(pOut[1]); close(pErr[1]); close(pExec[1]);
+    int execErr = 0;
+    ssize_t execRead = read(pExec[0], &execErr, sizeof(execErr));
+    close(pExec[0]);
+    if (execRead == (ssize_t)sizeof(execErr)) {
+        /* 子进程 exec 失败：先回收子进程（其退出会自动关闭管道写端），再读净管道内 stderr 文本 */
+        int st0 = 0;
+        while (waitpid(pid, &st0, 0) < 0 && errno == EINTR) {}
+        close(pOut[0]);
+        char errChunk[2048];
+        for (;;) {
+            ssize_t r = read(pErr[0], errChunk, sizeof(errChunk));
+            if (r <= 0) break;
+            if (errN < (size_t)max_bytes) {
+                size_t room = (size_t)max_bytes - errN;
+                size_t keep = (size_t)r < room ? (size_t)r : room;
+                memcpy(errBuf + errN, errChunk, keep);
+                errN += keep;
+            }
+        }
+        close(pErr[0]);
+        *exit_out = -1;
+        pg_write_file(workdir, ".out", outBuf, outN);
+        pg_write_file(workdir, ".err", errBuf, errN);
+        free(outBuf); free(errBuf);
+        return 2;
+    }
     fcntl(pOut[0], F_SETFL, fcntl(pOut[0], F_GETFL, 0) | O_NONBLOCK);
     fcntl(pErr[0], F_SETFL, fcntl(pErr[0], F_GETFL, 0) | O_NONBLOCK);
 

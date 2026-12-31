@@ -530,7 +530,7 @@ class Runner
 
             if ($rc == 2) {
                 $r->error = "internal";
-                $r->diag = "cannot start compiler (" + $tphpBin + ")";
+                $r->diag = $cErr != "" ? $cErr : ("cannot start compiler (" + $tphpBin + "): executable not found or not executable; set tphpBin to an absolute path or add it to PATH");
                 break;
             }
             if ($rc == 1) {
@@ -540,6 +540,7 @@ class Runner
             }
             if ($exitCode != 0) {
                 $r->error = "compile_error";
+                $r->exitCode = $exitCode;
                 $r->diag = $cErr != "" ? $cErr : $cOut;
                 break;
             }
@@ -549,7 +550,8 @@ class Runner
             }
 
             $ctx2 = C_pg_args_new();
-            C_pg_args_add($ctx2, cStr($exePath));
+            $exeArg = TPHP_OS == "windows" ? $exePath : ("./" + $exeName);
+            C_pg_args_add($ctx2, cStr($exeArg));
             $exit2: int = 0;
             $oT2: int = 0;
             $eT2: int = 0;
@@ -566,7 +568,7 @@ class Runner
 
             if ($rc2 == 2) {
                 $r->error = "internal";
-                $r->diag = "cannot start compiled binary";
+                $r->diag = $r->runErr != "" ? $r->runErr : "cannot start compiled binary";
                 break;
             }
             if ($rc2 == 1) {
