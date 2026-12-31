@@ -9,8 +9,8 @@
 ## 构建与启动
 
 ```bash
-# 1) 构建后端可执行文件（多文件显式列出）
-tphp build main.tp runner.tp config.tp cgen.tp -o playground
+# 1) 构建后端可执行文件（目录输入自动收集后端 .tp；examples/ 经 tphp.json ignore 排除）
+tphp build . -o playground
 
 # 2) 启动站点（运行目录需保留 view/、assets/ 与 examples/）
 ./playground            # Windows: ./playground.exe
@@ -29,7 +29,7 @@ tphp build main.tp runner.tp config.tp cgen.tp -o playground
     刚运行过的相同代码直接命中服务端缓存，几乎零等待）。代码或编译器变更后再点开
     会自动重新获取，也可点「刷新 C」手动刷新。
 
-运行依赖 `PATH` 中的 `tphp` 编译器；也可在 `playground.json` 中配置 `tphpBin` / `tphpMain`。
+运行依赖 `PATH` 中的 `tphp` 编译器（需支持 `tphp build .` 目录输入读取 `tphp.json` 的 `ignore` 的版本，见 TinyPHP `doc/ops/compiler.md`）；也可在 `playground.json` 中配置 `tphpBin` / `tphpMain`。
 
 ## 配置
 

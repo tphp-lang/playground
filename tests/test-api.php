@@ -60,7 +60,7 @@ function makeWorkRoot(string $dir): void {
 }
 
 echo "[1/6] build backend & compiler proxy ...\n";
-$cmd = [PHP_BINARY, $tinyRoot . '/main.php', 'build', 'main.tp', 'runner.tp', 'config.tp', 'cgen.tp', '-o', $exe];
+$cmd = [PHP_BINARY, $tinyRoot . '/main.php', 'build', '.', '-o', $exe];
 [$rc, $out] = runCmd($cmd, $root);
 if ($rc !== 0 || !is_file($exe)) {
     fwrite(STDERR, "backend build failed:\n$out\n");

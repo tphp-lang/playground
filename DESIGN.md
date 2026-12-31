@@ -241,7 +241,8 @@ POST /api/run
 - **编译器调用配置**：默认 `tphpBin="tphp"`、`tphpMain=""`；开发联调源码编译器
   时设 `tphpBin="php"`、`tphpMain="<TinyPHP>/main.php"`（runner 命令变为
   `[tphpBin, tphpMain, "build", ...]`）。后端路由注册与多文件编译显式列出
-  `main.tp runner.tp config.tp cgen.tp`（TP 多文件需一并传给 build）。
+  `.`（目录输入自动收集后端根级 `.tp`；`tphp.json` 配置 `"ignore": ["examples/"]` 排除示例源文件，
+  `tests/`、`scripts/` 由编译器默认忽略——TP 多文件无需逐个列出）。
 - **每请求独立临时目录**：天然隔离文件副作用；结束后必删（防磁盘膨胀）。
 
 ### 5.5 沙箱与安全（分层路线）
@@ -401,9 +402,9 @@ playground/
 
 ## 九、部署
 
-- **单机**：`tphp build main.tp runner.tp config.tp cgen.tp -o playground` → 一个可执行
-  文件 + `view/ assets/ examples/` 目录（`examples/index.json` 与 `*.tp` 需随包）；
-  多文件需显式列出。
+- **单机**：`tphp build . -o playground` → 一个可执行文件 + `view/ assets/ examples/`
+  目录（`examples/index.json` 与 `*.tp` 需随包，但经 `tphp.json` `ignore` 不参与编译输入）；
+  需支持目录输入读取 `ignore` 的 TinyPHP 编译器（见 `doc/ops/compiler.md`）。
 - **容器**：Dockerfile（基础镜像 + tcc/gcc + playground），`docker compose up`；
   M4 启用 isolate 时 compose 需配沙箱权限（见 5.5）。
 - **反代**：前置 Nginx/Caddy 做 TLS 与静态资源缓存；应用自身只服务动态部分。

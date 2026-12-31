@@ -49,8 +49,7 @@ function check(cond, label, detail = '') {
 // 1. 编译最新后端到临时目录并启动（使用隔离的 PLAYGROUND_ROOT）
 const exe = path.join(tmp, isWin ? 'playground.exe' : 'playground');
 const build = spawnSync(process.env.PHP_BIN || 'php', [
-  path.join(tinyRoot, 'main.php'), 'build',
-  'main.tp', 'runner.tp', 'config.tp', 'cgen.tp', '-o', exe,
+  path.join(tinyRoot, 'main.php'), 'build', '.', '-o', exe,
 ], { cwd: root, stdio: 'inherit' });
 if (build.status !== 0) { console.error('backend build failed'); process.exit(1); }
 
