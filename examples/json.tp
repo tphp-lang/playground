@@ -1,0 +1,33 @@
+// @title: JSON 编解码
+// @desc: Json::encode 与强类型 Json::decode（按目标类型直接映射字段）
+// @kind: run
+use Json;
+
+struct User
+{
+    public $name: string = "";
+    public $age: int = 0;
+    public $tags: string[] = [];
+}
+
+function main(): void
+{
+    $u = new User();
+    $u->name = "tiny";
+    $u->age = 18;
+    $u->tags = ["php", "native"];
+
+    $compact = Json::encode($u);
+    $pretty = Json::encode($u, true);
+    println("compact: " + $compact);
+    println("pretty:\n" + $pretty);
+
+    $raw = "{\"name\":\"neo\",\"age\":21,\"tags\":[\"tphp\"],\"extra\":\"ignored\"}";
+    $decoded: User = Json::decode($raw) or {
+        println("decode failed: " + ERR);
+        $fallback = new User();
+        $fallback->name = "fallback";
+        $fallback
+    };
+    println("decoded name=" + $decoded->name + " age=" + strval($decoded->age) + " tags=" + strval($decoded->tags->length()));
+}

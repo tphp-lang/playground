@@ -1,0 +1,55 @@
+// @title: 结构体与类
+// @desc: struct 字面量与方法链式调用、class 继承与方法重写
+// @kind: run
+
+struct Point
+{
+    public $x: int;
+    public $y: int;
+
+    public function withX($x: int): !self
+    {
+        $this->x = $x;
+        return $this;
+    }
+
+    public function norm2(): int
+    {
+        return $this->x * $this->x + $this->y * $this->y;
+    }
+}
+
+class Animal
+{
+    public $name: string;
+
+    public function __construct($name: string)
+    {
+        $this->name = $name;
+    }
+
+    public function speak(): string
+    {
+        return $this->name + " makes a sound";
+    }
+}
+
+class Dog extends Animal
+{
+    public function speak(): string
+    {
+        return $this->name + " says woof!";
+    }
+}
+
+function main(): void
+{
+    $p = Point{x: 1, y: 2};
+    $moved = $p->withX(3)->withX(4);
+    println("point (" + strval($moved->x) + ", " + strval($moved->y) + ") norm2=" + strval($moved->norm2()));
+
+    $pets: Animal[] = [new Animal("cat"), new Dog("rex")];
+    for ($i = 0; $i < $pets->length(); $i++) {
+        println($pets[$i]->speak());
+    }
+}

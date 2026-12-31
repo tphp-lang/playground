@@ -1,0 +1,8 @@
+// @title: 最小 Hello
+// @desc: 第一个 TinyPHP 程序：println 输出一行
+// @kind: run
+
+function main(): void
+{
+    println("hello tinyphp");
+}

@@ -186,8 +186,20 @@ M3 追加：`POST /api/share`（存短链，服务端文件/SQLite 落地）与
 - **编译失败也有 C**：`tphp build` 先生成 C 再编译 C——`compile_error` 时
   C 仍可查看（对学习"我哪里生成错了"很有用），缓存该次产物与诊断；
 - **缓存条目结构**：`{ cSource, stderr, compileOk, cTruncated }`（C 文本 +
-  编译诊断 + 是否编译成功 + C 是否截断）——命中即返回整份结构，不重编译；
-- `cSource` 上限 256KB（超出截断并标 `cTruncated:true`——仅供阅读，不可再编译）。
+  编译诊断 + 是否编译成功 + C 是否截断）——命中即返回整份结构（HTTP 200），不重编译；
+- `cSource` 上限 256KB（超出截断并标 `cTruncated:true`——仅供阅读，不可再编译；
+  截断回退不完整 UTF-8 尾字节，配置键 `cgenSourceLimitBytes`）；
+- **落地细化（M2 已实现）**：
+  - 缓存文件即 `<key>.json`（内容为整份 4 字段 JSON），命中快路径直接读文件返回；
+    未命中进入 per-key 内存锁 → 锁内二次查缓存 → 仍未命中才申请并发闸门（满则
+    HTTP 429 + `Retry-After: 2`，body 带 4 个基础字段与 `error:"rate_limited"`）；
+  - 临时文件 `<key>.<seq>.tmp` + `MoveFileEx(REPLACE_EXISTING)`/`rename` 原子替换；
+    单调递增 mtime 逻辑时钟（防同秒时间戳并列）驱动 LRU（条数与字节双上限裁剪）；
+  - `compile_error` 与 `compile_timeout` 均缓存（C 编译阶段失败时 `build/app.c`
+    已生成，`cSource` 非空；TP 前端类型检查失败不产 C，`cSource` 为空、`compileOk:false`）；
+    `internal`（编译器无法启动等环境错误）与参数/互操作拒绝不缓存，HTTP 200 返回
+    4 个基础字段并附 `error` 分类字段；
+  - `/api/cgen` 与 `/api/run` 共用同一份 `code` 长度、`flags` 白名单与 C 互操作禁用校验。
 
 ### 5.4 运行链路（runner）
 
@@ -229,7 +241,7 @@ POST /api/run
 - **编译器调用配置**：默认 `tphpBin="tphp"`、`tphpMain=""`；开发联调源码编译器
   时设 `tphpBin="php"`、`tphpMain="<TinyPHP>/main.php"`（runner 命令变为
   `[tphpBin, tphpMain, "build", ...]`）。后端路由注册与多文件编译显式列出
-  `main.tp runner.tp config.tp`（TP 多文件需一并传给 build）。
+  `main.tp runner.tp config.tp cgen.tp`（TP 多文件需一并传给 build）。
 - **每请求独立临时目录**：天然隔离文件副作用；结束后必删（防磁盘膨胀）。
 
 ### 5.5 沙箱与安全（分层路线）
@@ -272,6 +284,7 @@ POST /api/run
 | `trustedProxy` | false | 是否采信 X-Forwarded-For |
 | `cgenCacheMax` | 64 | C 生成缓存最大条数（LRU） |
 | `cgenCacheMaxBytes` | 16777216 (16MB) | C 生成缓存总字节上限（LRU） |
+| `cgenSourceLimitBytes` | 262144 (256KB) | 返回的 `cSource` 字节上限（仅供阅读） |
 
 硬编码默认值兜底（配置文件缺失可跑），保证开箱即用。
 
@@ -352,7 +365,10 @@ POST /api/run
 // @kind: run            ← run | display
 ```
 
-由脚本解析生成 `examples/index.json`（避免运行时扫目录）。
+由脚本 `php tools/gen-examples.php` 解析生成 `examples/index.json`
+（`{"examples":[{"slug","title","desc","kind"}, ...]}`，避免运行时扫目录；
+后端启动时读入 `index.json` 建立 slug → 文件路径固定映射，并叠加
+`^[a-z0-9][a-z0-9-]*$` 严格 slug 校验，未知 slug / `..` / 编码穿越一律 404）。
 
 ## 八、目录结构
 
@@ -362,14 +378,16 @@ playground/
 ├── README.md              # 使用与部署说明
 ├── tphp.json              # 包清单（type: app）
 ├── playground.json        # 运行参数配置（5.7，可缺省用默认）
-├── main.tp                # 入口：路由 + /api/run + 示例白名单
-├── runner.tp              # 沙箱执行器（建目录/编译/执行/截断/清理，L1 实现）
+├── main.tp                # 入口：路由 + /api/run + /api/examples + 示例白名单
+├── runner.tp              # 沙箱执行器（建目录/编译/执行/截断/清理/并发闸门/per-key 锁，L1）
+├── cgen.tp                # /api/cgen 与 cgen 哈希缓存（原子替换 + LRU + 256KB 截断）
 ├── view/
-│   └── index.html         # 单页（bunny.ui 组件 + HTMX）
+│   └── index.html         # 单页（bunny.ui 组件 + 原生 select 下拉）
 ├── assets/
-│   ├── bunny.css / bunny.js
-│   ├── editor.bundle.js   # esbuild 产物（源码在 tools/editor/）
-│   └── lang/              # tinyphp 语言模式与补全表（抽自 vscode-tinyphp）
+│   ├── bunny/             # bunny.css / bunny.js / 字体
+│   ├── prismjs/           # prism.js / prism-c / prism.css（生成的 C 高亮）
+│   ├── editor/            # editor.bundle.js（bun 打包，源码在 tools/editor/）
+│   └── js/ css/           # playground.js / playground.css
 ├── examples/
 │   ├── index.json         # 示例清单（脚本生成）
 │   └── *.tp
@@ -383,8 +401,9 @@ playground/
 
 ## 九、部署
 
-- **单机**：`tphp build main.tp runner.tp config.tp -o playground` → 一个可执行
-  文件 + `view/ assets/` 目录（与 web-site 同款随包放置）；多文件需显式列出。
+- **单机**：`tphp build main.tp runner.tp config.tp cgen.tp -o playground` → 一个可执行
+  文件 + `view/ assets/ examples/` 目录（`examples/index.json` 与 `*.tp` 需随包）；
+  多文件需显式列出。
 - **容器**：Dockerfile（基础镜像 + tcc/gcc + playground），`docker compose up`；
   M4 启用 isolate 时 compose 需配沙箱权限（见 5.5）。
 - **反代**：前置 Nginx/Caddy 做 TLS 与静态资源缓存；应用自身只服务动态部分。

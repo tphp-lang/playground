@@ -1,8 +1,11 @@
 use Threads\Mutex;
 use function Os\readFile;
 use function Os\isDir;
+use function Os\isFile;
 use function Os\listDir;
 use function Os\rmDirAll;
+use function Os\rmFile;
+use function Hash\sha256HexStr;
 
 #flag -I{TPHP_USE}
 #include "runner_proc.h"
@@ -18,6 +21,9 @@ extern fn C_pg_dir_age_sec($path: voidptr): int;
 extern fn C_pg_write_text($path: voidptr, $content: voidptr): int;
 extern fn C_pg_mkdir_p($path: voidptr): int;
 extern fn C_pg_enable_unbuffered_env(): void;
+extern fn C_pg_atomic_replace($tmp: voidptr, $dst: voidptr): int;
+extern fn C_pg_cache_touch($dir: voidptr, $path: voidptr): void;
+extern fn C_pg_cache_prune($dir: voidptr, $maxCount: int, $maxBytes: int): int;
 
 class RunOutcome
 {
@@ -35,6 +41,43 @@ class RunOutcome
     public $error: ?string = null;
 }
 
+class PgCheck
+{
+    public $err: string = "";
+    public $diag: string = "";
+    public $cc: string = "tcc";
+}
+
+class CompileResult
+{
+    public $rc: int = 2;
+    public $exitCode: int = -1;
+    public $ms: int = 0;
+    public $out: string = "";
+    public $err: string = "";
+    public $truncated: bool = false;
+    public $hasC: bool = false;
+    public $cSource: string = "";
+    public $cTruncated: bool = false;
+
+    public function isOk(): bool
+    {
+        return $this->rc == 0 && $this->exitCode == 0;
+    }
+
+    // 缓存条目用的编译诊断文本（与 /api/run 的 stderr 口径一致）
+    public function diagText($timeoutMs: int): string
+    {
+        if ($this->rc == 1) {
+            return "compile timed out after " + strval($timeoutMs) + "ms";
+        }
+        if ($this->rc != 0 || $this->exitCode != 0) {
+            return $this->err != "" ? $this->err : $this->out;
+        }
+        return $this->err;
+    }
+}
+
 function pgIsAlpha($b: int): bool
 {
     return ($b >= 65 && $b <= 90) || ($b >= 97 && $b <= 122) || $b == 95 || $b >= 128;
@@ -48,6 +91,56 @@ function pgIsDigit($b: int): bool
 function pgIsIdentChar($b: int): bool
 {
     return pgIsAlpha($b) || pgIsDigit($b);
+}
+
+// 二分归并拼接（避免逐段左结合拼接的 O(n^2) 拷贝）
+function pgJoinSep($parts: string[], $sep: string): string
+{
+    $cur: string[] = [];
+    for ($k = 0; $k < $parts->length(); $k++) {
+        $cur->push($parts[$k]);
+    }
+    for (true) {
+        $n = $cur->length();
+        if ($n == 0) {
+            return "";
+        }
+        if ($n == 1) {
+            return $cur[0];
+        }
+        $next: string[] = [];
+        $pairs = ($n - ($n % 2)) / 2;
+        for ($j = 0; $j < $pairs; $j++) {
+            $next->push($cur[$j * 2] + $sep + $cur[$j * 2 + 1]);
+        }
+        if ($pairs * 2 < $n) {
+            $next->push($cur[$n - 1]);
+        }
+        $cur = $next;
+    }
+    return "";
+}
+
+// 按字节上限截断并回退不完整的 UTF-8 尾序列，保证 JSON 字符串编码合法
+function pgUtf8Prefix($s: string, $maxBytes: int): string
+{
+    if ($s->length() <= $maxBytes) {
+        return $s;
+    }
+    $cut = $s->substrBytes(0, $maxBytes);
+    $k = $cut->length();
+    for ($t = 0; $t < 4 && $k > 0; $t++) {
+        $b = $cut->byteAt($k - 1);
+        if ($b >= 128 && $b < 192) {
+            $k = $k - 1;
+        } else {
+            break;
+        }
+    }
+    if ($k > 0 && $cut->byteAt($k - 1) >= 192) {
+        $k = $k - 1;
+    }
+    return $cut->substrBytes(0, $k);
 }
 
 // 将注释与字符串（含 heredoc）替换为空白，保留其余 token 原貌，供安全特征扫描
@@ -242,12 +335,18 @@ function pgFindCInterop($code: string): string
 class Runner
 {
     private static $mu: ?Mutex = null;
+    private static $cacheMu: ?Mutex = null;
     private static $active: int = 0;
+    private static $activeDirs: string[];
+    private static $keyLocks: string[];
 
     public static function init(): void
     {
         self::$mu = new Mutex();
+        self::$cacheMu = new Mutex();
         self::$active = 0;
+        self::$activeDirs = [];
+        self::$keyLocks = [];
     }
 
     public static function activeCount(): int
@@ -262,7 +361,7 @@ class Runner
         return $n;
     }
 
-    private static function acquire($max: int): bool
+    public static function tryAcquire($max: int): bool
     {
         $m = self::$mu;
         if ($m == null) {
@@ -278,7 +377,7 @@ class Runner
         return true;
     }
 
-    private static function release(): void
+    public static function release(): void
     {
         $m = self::$mu;
         if ($m == null) {
@@ -291,7 +390,109 @@ class Runner
         $m->unlock();
     }
 
-    private static function cleanupDir($dir: string): void
+    // 全局缓存写/淘汰互斥锁（避免并发写与 LRU 扫描互踩）
+    public static function cacheLock(): void
+    {
+        $m = self::$cacheMu;
+        if ($m != null) {
+            $m->lock();
+        }
+    }
+
+    public static function cacheUnlock(): void
+    {
+        $m = self::$cacheMu;
+        if ($m != null) {
+            $m->unlock();
+        }
+    }
+
+    // per-key 内存锁：同 key 并发 miss 串行化，后到者获锁后二次检查缓存直接命中
+    public static function lockKey($key: string): void
+    {
+        for (true) {
+            Runner::cacheLock();
+            $found = false;
+            $n = self::$keyLocks->length();
+            for ($i = 0; $i < $n; $i++) {
+                if (self::$keyLocks[$i] == $key) {
+                    $found = true;
+                    break;
+                }
+            }
+            if (!$found) {
+                self::$keyLocks->push($key);
+                Runner::cacheUnlock();
+                return;
+            }
+            Runner::cacheUnlock();
+            C_pg_sleep_ms(10);
+        }
+    }
+
+    public static function unlockKey($key: string): void
+    {
+        Runner::cacheLock();
+        $out: string[] = [];
+        $n = self::$keyLocks->length();
+        for ($i = 0; $i < $n; $i++) {
+            if (self::$keyLocks[$i] != $key) {
+                $out->push(self::$keyLocks[$i]);
+            }
+        }
+        self::$keyLocks = $out;
+        Runner::cacheUnlock();
+    }
+
+    public static function registerDir($dir: string): void
+    {
+        $m = self::$mu;
+        if ($m == null) {
+            return;
+        }
+        $m->lock();
+        self::$activeDirs->push($dir);
+        $m->unlock();
+    }
+
+    public static function unregisterDir($dir: string): void
+    {
+        $m = self::$mu;
+        if ($m == null) {
+            return;
+        }
+        $m->lock();
+        $out: string[] = [];
+        $n = self::$activeDirs->length();
+        for ($i = 0; $i < $n; $i++) {
+            if (self::$activeDirs[$i] != $dir) {
+                $out->push(self::$activeDirs[$i]);
+            }
+        }
+        self::$activeDirs = $out;
+        $m->unlock();
+    }
+
+    public static function isActiveDir($dir: string): bool
+    {
+        $m = self::$mu;
+        if ($m == null) {
+            return false;
+        }
+        $m->lock();
+        $hit = false;
+        $n = self::$activeDirs->length();
+        for ($i = 0; $i < $n; $i++) {
+            if (self::$activeDirs[$i] == $dir) {
+                $hit = true;
+                break;
+            }
+        }
+        $m->unlock();
+        return $hit;
+    }
+
+    public static function cleanupDir($dir: string): void
     {
         if (!isDir($dir)) {
             return;
@@ -305,6 +506,14 @@ class Runner
         }
     }
 
+    public static function removeFileQuiet($path: string): void
+    {
+        if (!isFile($path)) {
+            return;
+        }
+        rmFile($path) or { return; };
+    }
+
     public static function sweepStale($root: string): void
     {
         $sb = $root + "/sandbox";
@@ -313,10 +522,13 @@ class Runner
         }
         $names = listDir($sb) or { [] };
         for ($names as $name) {
+            if ($name->length() < 4 || $name->substrBytes(0, 4) != "run-") {
+                continue;
+            }
             $full = $sb + "/" + $name;
-            if (isDir($full)) {
-                $dirPath = $full;
-                if (C_pg_dir_age_sec(cStr($dirPath)) > 3600) {
+            if (isDir($full) && !Runner::isActiveDir($full)) {
+                $fp = $full;
+                if (C_pg_dir_age_sec(cStr($fp)) > 3600) {
                     Runner::cleanupDir($full);
                 }
             }
@@ -330,127 +542,175 @@ class Runner
 
     public static function sandboxFreeMb($root: string): int
     {
-        return C_pg_free_mb(cStr($root));
+        $rp = $root;
+        return C_pg_free_mb(cStr($rp));
+    }
+
+    public static function checkRequest($code: string, $flags: string[], $cfg: PgConfig): PgCheck
+    {
+        $c = new PgCheck();
+        $c->cc = $cfg->compiler;
+        $len = $code->length();
+        if ($len == 0 || $len > $cfg->codeLimitBytes) {
+            $c->err = "bad_request";
+            $c->diag = "code length must be between 1 and " + strval($cfg->codeLimitBytes) + " bytes";
+            return $c;
+        }
+        if ($flags->length() > 0) {
+            if ($flags->length() != 2 || $flags[0] != "--cc") {
+                $c->err = "bad_request";
+                $c->diag = "only --cc <tcc|gcc|clang> flag is allowed";
+                return $c;
+            }
+            $cand = $flags[1];
+            if ($cand != "tcc" && $cand != "gcc" && $cand != "clang") {
+                $c->err = "bad_request";
+                $c->diag = "unsupported compiler: " + $cand;
+                return $c;
+            }
+            $c->cc = $cand;
+        }
+        $hit = pgFindCInterop($code);
+        if ($hit != "") {
+            $c->err = "c_interop_disabled";
+            $c->diag = "playground does not allow C interop in submitted code: " + $hit;
+            return $c;
+        }
+        return $c;
+    }
+
+    public static function createSandbox($root: string): string
+    {
+        $sbRoot = $root + "/sandbox";
+        C_pg_mkdir_p(cStr($sbRoot));
+        for ($t = 0; $t < 50; $t++) {
+            $candDir = $sbRoot + "/run-" + strval(C_pg_seq());
+            if (!isDir($candDir)) {
+                if (C_pg_mkdir_p(cStr($candDir)) == 1 && isDir($candDir)) {
+                    return $candDir;
+                }
+            }
+        }
+        return "";
+    }
+
+    public static function writeMainTp($dir: string, $code: string): bool
+    {
+        $p = $dir + "/main.tp";
+        return C_pg_write_text(cStr($p), cStr($code)) == 1;
+    }
+
+    // 在指定沙箱目录执行 tphp build（不运行产物），读取生成的 build/app.c（若已产出）
+    public static function compileInDir($dir: string, $cc: string, $cfg: PgConfig): CompileResult
+    {
+        $cr = new CompileResult();
+        $exeName = TPHP_OS == "windows" ? "app.exe" : "app";
+
+        $ctx = C_pg_args_new();
+        $tphpBin = $cfg->tphpBin;
+        $tphpMain = $cfg->tphpMain;
+        C_pg_args_add($ctx, cStr($tphpBin));
+        if ($tphpMain != "") {
+            C_pg_args_add($ctx, cStr($tphpMain));
+        }
+        C_pg_args_add($ctx, cStr("build"));
+        C_pg_args_add($ctx, cStr("main.tp"));
+        C_pg_args_add($ctx, cStr("-o"));
+        C_pg_args_add($ctx, cStr($exeName));
+        C_pg_args_add($ctx, cStr("--cc"));
+        C_pg_args_add($ctx, cStr($cc));
+
+        $exitCode: int = 0;
+        $oTrunc: int = 0;
+        $eTrunc: int = 0;
+        $ms: int = 0;
+        $rc = C_pg_run($ctx, cStr($dir), $cfg->compileTimeoutMs, $cfg->outputLimitBytes, &$exitCode, &$oTrunc, &$eTrunc, &$ms);
+        C_pg_args_free($ctx);
+
+        $cr->rc = $rc;
+        $cr->exitCode = $exitCode;
+        $cr->ms = $ms;
+        $cr->out = readFile($dir + "/.out") or { "" };
+        $cr->err = readFile($dir + "/.err") or { "" };
+        $cr->truncated = $oTrunc != 0 || $eTrunc != 0;
+
+        if ($rc == 0) {
+            $cPath = $dir + "/build/app.c";
+            if (isFile($cPath)) {
+                $raw = readFile($cPath) or { "" };
+                $cr->hasC = true;
+                $cr->cSource = pgUtf8Prefix($raw, $cfg->cgenSourceLimitBytes);
+                $cr->cTruncated = $raw->length() > $cfg->cgenSourceLimitBytes;
+            }
+        }
+        return $cr;
     }
 
     public static function runCode($code: string, $flags: string[], $cfg: PgConfig, $root: string): RunOutcome
     {
         $r = new RunOutcome();
-        $dir = "";
-        $acquired = false;
-
-        $len = $code->length();
-        if ($len == 0 || $len > $cfg->codeLimitBytes) {
-            $r->error = "bad_request";
-            $r->diag = "code length must be between 1 and " + strval($cfg->codeLimitBytes) + " bytes";
+        $chk = Runner::checkRequest($code, $flags, $cfg);
+        if ($chk->err != "") {
+            $r->error = $chk->err;
+            $r->diag = $chk->diag;
             return $r;
         }
-        $cc = $cfg->compiler;
-        if ($flags->length() > 0) {
-            if ($flags->length() != 2 || $flags[0] != "--cc") {
-                $r->error = "bad_request";
-                $r->diag = "only --cc <tcc|gcc|clang> flag is allowed";
-                return $r;
-            }
-            $cand = $flags[1];
-            if ($cand != "tcc" && $cand != "gcc" && $cand != "clang") {
-                $r->error = "bad_request";
-                $r->diag = "unsupported compiler: " + $cand;
-                return $r;
-            }
-            $cc = $cand;
-        }
-        $hit = pgFindCInterop($code);
-        if ($hit != "") {
-            $r->error = "c_interop_disabled";
-            $r->diag = "playground does not allow C interop in submitted code: " + $hit;
-            return $r;
-        }
+        $cc = $chk->cc;
 
-        if (!Runner::acquire($cfg->maxConcurrent)) {
+        if (!Runner::tryAcquire($cfg->maxConcurrent)) {
             $r->status = 429;
             $r->retryAfter = 2;
             $r->error = "rate_limited";
             $r->diag = "too many concurrent runs; retry later";
             return $r;
         }
-        $acquired = true;
 
+        $dir = "";
         for (true) {
-            $sbRoot = $root + "/sandbox";
-            C_pg_mkdir_p(cStr($sbRoot));
-            $okDir = false;
-            for ($t = 0; $t < 50; $t++) {
-                $candDir = $sbRoot + "/run-" + strval(C_pg_seq());
-                if (!isDir($candDir)) {
-                    if (C_pg_mkdir_p(cStr($candDir)) == 1 && isDir($candDir)) {
-                        $dir = $candDir;
-                        $okDir = true;
-                        break;
-                    }
-                }
-            }
-            if (!$okDir) {
+            $dir = Runner::createSandbox($root);
+            if ($dir == "") {
                 $r->error = "internal";
                 $r->diag = "cannot create sandbox directory";
                 break;
             }
+            Runner::registerDir($dir);
 
-            $mainTpPath = $dir + "/main.tp";
-            if (C_pg_write_text(cStr($mainTpPath), cStr($code)) != 1) {
+            if (!Runner::writeMainTp($dir, $code)) {
                 $r->error = "internal";
                 $r->diag = "cannot write main.tp in sandbox";
                 break;
             }
 
-            $exeName = TPHP_OS == "windows" ? "app.exe" : "app";
-            $exePath = $dir + "/" + $exeName;
+            $cr = Runner::compileInDir($dir, $cc, $cfg);
+            $r->compileMs = $cr->ms;
 
-            $ctx = C_pg_args_new();
-            $tphpBin = $cfg->tphpBin;
-            $tphpMain = $cfg->tphpMain;
-            C_pg_args_add($ctx, cStr($tphpBin));
-            if ($tphpMain != "") {
-                C_pg_args_add($ctx, cStr($tphpMain));
+            // 顺带把编译结果写入 cgen 缓存（用户随后点开 C Tab 零额外编译）
+            if ($cr->rc != 2) {
+                Cgen::cacheCompileResult($root, $code, $flags, $cr, $cfg);
             }
-            C_pg_args_add($ctx, cStr("build"));
-            C_pg_args_add($ctx, cStr("main.tp"));
-            C_pg_args_add($ctx, cStr("-o"));
-            C_pg_args_add($ctx, cStr($exeName));
-            C_pg_args_add($ctx, cStr("--cc"));
-            C_pg_args_add($ctx, cStr($cc));
 
-            $exitCode: int = 0;
-            $oTrunc: int = 0;
-            $eTrunc: int = 0;
-            $ms: int = 0;
-            $rc = C_pg_run($ctx, cStr($dir), $cfg->compileTimeoutMs, $cfg->outputLimitBytes, &$exitCode, &$oTrunc, &$eTrunc, &$ms);
-            C_pg_args_free($ctx);
-            $r->compileMs = $ms;
-
-            $cOut = readFile($dir + "/.out") or { "" };
-            $cErr = readFile($dir + "/.err") or { "" };
-
-            if ($rc == 2) {
+            if ($cr->rc == 2) {
                 $r->error = "internal";
-                $r->diag = "cannot start compiler (" + $tphpBin + ")";
+                $r->diag = "cannot start compiler (" + $cfg->tphpBin + ")";
                 break;
             }
-            if ($rc == 1) {
+            if ($cr->rc == 1) {
                 $r->error = "compile_timeout";
                 $r->diag = "compile timed out after " + strval($cfg->compileTimeoutMs) + "ms";
                 break;
             }
-            if ($exitCode != 0) {
+            if ($cr->exitCode != 0) {
                 $r->error = "compile_error";
-                $r->diag = $cErr != "" ? $cErr : $cOut;
+                $r->diag = $cr->err != "" ? $cr->err : $cr->out;
                 break;
             }
-            $r->diag = $cErr;
-            if ($oTrunc != 0) {
+            $r->diag = $cr->err;
+            if ($cr->truncated) {
                 $r->truncated = true;
             }
 
+            $exeName = TPHP_OS == "windows" ? "app.exe" : "app";
+            $exePath = $dir + "/" + $exeName;
             $ctx2 = C_pg_args_new();
             C_pg_args_add($ctx2, cStr($exePath));
             $exit2: int = 0;
@@ -461,10 +721,8 @@ class Runner
             C_pg_args_free($ctx2);
             $r->runMs = $ms2;
 
-            $runOut = readFile($dir + "/.out") or { "" };
-            $runErr = readFile($dir + "/.err") or { "" };
-            $r->out = $runOut;
-            $r->runErr = $runErr;
+            $r->out = readFile($dir + "/.out") or { "" };
+            $r->runErr = readFile($dir + "/.err") or { "" };
             if ($oT2 != 0 || $eT2 != 0) {
                 $r->truncated = true;
             }
@@ -493,12 +751,11 @@ class Runner
         }
 
         $r->totalMs = $r->compileMs + $r->runMs;
-        if ($acquired) {
-            Runner::release();
-        }
         if ($dir != "") {
             Runner::cleanupDir($dir);
+            Runner::unregisterDir($dir);
         }
+        Runner::release();
         return $r;
     }
 }

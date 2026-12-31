@@ -1,0 +1,29 @@
+// @title: 类型与声明语法
+// @desc: name-first 声明（$name: type）、类型自动推导、数组与可空类型
+// @kind: run
+
+function main(): void
+{
+    // name-first：变量名在前，类型注解在后
+    $count: int = 3;
+    $pi: float = 3.14159;
+    $ok: bool = true;
+    $label: string = "TinyPHP";
+
+    // 省略类型注解时按右侧表达式自动推导
+    $answer = 40 + 2;
+    $tags: string[] = ["web", "compiler", "native"];
+    $tags->push("fast");
+
+    println($label + " count=" + strval($count));
+    println("pi=" + strval($pi) + " ok=" + ($ok ? "true" : "false") + " answer=" + strval($answer));
+
+    for ($i = 0; $i < $tags->length(); $i++) {
+        println("tag[" + strval($i) + "] = " + $tags[$i]);
+    }
+
+    // ?T 可空类型：用 or 提供兜底值后自动收窄为非空类型
+    $maybe: ?int = null;
+    $v = $maybe or { -1 };
+    println("nullable fallback = " + strval($v));
+}

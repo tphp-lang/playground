@@ -1,0 +1,38 @@
+// @title: 错误处理与 panic
+// @desc: ?T 与 !T 的区别、or 兜底与 ERR、未捕获错误触发 panic（退出码 1）
+// @kind: run
+
+function findUserAge($id: int): ?int
+{
+    if ($id == 1) {
+        return 28;
+    }
+    return null;
+}
+
+function parsePositive($n: int): !int
+{
+    if ($n <= 0) {
+        error("必须为正整数，收到 " + strval($n));
+    }
+    return $n * 10;
+}
+
+function main(): void
+{
+    // 形式一：?T 失败只是 null，or 提供兜底值（块内没有 ERR）
+    $age = findUserAge(99) or { 0 };
+    println("age fallback = " + strval($age));
+
+    // 形式二：!T 失败携带错误消息，or 块内可读 ERR，最后用同类型值兜底
+    $v = parsePositive(-5) or {
+        println("caught: " + ERR);
+        -1
+    };
+    println("recovered value = " + strval($v));
+
+    // 不写 or 时 !T 失败直接 panic 终止进程（切到「运行输出」查看尾部 stderr）
+    println("triggering unhandled !T error now...");
+    $boom = parsePositive(0);
+    println("unreachable: " + strval($boom));
+}

@@ -1,22 +1,21 @@
 (function () {
     'use strict';
 
+    // 首屏占位（与 examples/hello.tp 等价，正常情况由 /api/example/hello 载入覆盖）
     var DEFAULT_CODE = [
-        '// 欢迎来到 TinyPHP Playground',
-        '// 语法基准：name-first（$name: type）',
-        'function add($a: int, $b: int): int {',
-        '    return $a + $b;',
-        '}',
+        '// @title: 最小 Hello',
+        '// @desc: 第一个 TinyPHP 程序：println 输出一行',
+        '// @kind: run',
         '',
-        'function main(): void {',
-        '    $x: int = 20;',
-        '    $y: int = 22;',
-        '    println("hello tinyphp: " + strval(add($x, $y)));',
+        'function main(): void',
+        '{',
+        '    println("hello tinyphp");',
         '}',
         ''
     ].join('\n');
 
     var STORAGE_KEY = 'tphp-pg-code-v1';
+    var CC_KEY = 'tphp-pg-cc-v1';
     var LEFT_KEY = 'tphp-pg-left-pct';
 
     var errLabels = {
@@ -33,9 +32,59 @@
     };
 
     var running = false;
+    var readOnlyExample = false;
     var currentTab = 'run';
+    var currentSlug = '';
+    var loadedTitle = '';
+    var loadedDesc = '';
+    var suppressSave = false;
+    var cLoading = false;
+    var cLoadedSig = '';
 
     function $(id) { return document.getElementById(id); }
+
+    function currentCc() {
+        var v = $('cc-select').value;
+        return (v === 'tcc' || v === 'gcc' || v === 'clang') ? v : 'tcc';
+    }
+
+    function currentFlags() {
+        return ['--cc', currentCc()];
+    }
+
+    function currentSig() {
+        return window.TPEditor.getValue() + '\n--cc ' + currentCc();
+    }
+
+    function setResultState(text, ok) {
+        var el = $('st-result');
+        el.textContent = text;
+        el.className = ok === true ? 'pg-status-ok' : (ok === false ? 'pg-status-err' : '');
+    }
+
+    function setBtnRunningState() {
+        var btn = $('run-btn');
+        btn.disabled = running || readOnlyExample;
+        btn.textContent = running ? '运行中…' : '▶ 运行';
+    }
+
+    function cCodeEl() {
+        var pre = $('pane-c-pre');
+        var code = pre.querySelector('code');
+        if (!code) {
+            pre.innerHTML = '';
+            code = document.createElement('code');
+            code.className = 'language-c';
+            pre.appendChild(code);
+        }
+        return code;
+    }
+
+    function resetCPane() {
+        cLoadedSig = '';
+        $('c-meta-text').textContent = '点开此 Tab 时按需编译生成 C（运行过的代码直接命中缓存）';
+        cCodeEl().textContent = '';
+    }
 
     function switchTab(name) {
         currentTab = name;
@@ -46,59 +95,193 @@
         $('pane-run').classList.toggle('show', name === 'run');
         $('pane-diag').classList.toggle('show', name === 'diag');
         $('pane-c').classList.toggle('show', name === 'c');
+        if (name === 'c') loadCSource();
     }
 
-    var btns = document.querySelectorAll('.pg-tab-btn');
-    for (var i = 0; i < btns.length; i++) {
-        btns[i].addEventListener('click', function () {
+    var tabBtns = document.querySelectorAll('.pg-tab-btn');
+    for (var i = 0; i < tabBtns.length; i++) {
+        tabBtns[i].addEventListener('click', function () {
             switchTab(this.getAttribute('data-tab'));
+        });
+    }
+
+    function applyExampleState(kind, title, desc) {
+        readOnlyExample = kind === 'display';
+        window.TPEditor.setReadOnly(readOnlyExample);
+        $('display-banner').style.display = readOnlyExample ? 'flex' : 'none';
+        $('editor-title').textContent = title ? ('main.tp · ' + title) : 'main.tp';
+        $('editor-card').title = desc || '';
+        $('editor-state').textContent = readOnlyExample ? '只读展示' : '可编辑';
+        $('run-btn').title = readOnlyExample ? '展示示例为只读态，请先点击「转为可编辑副本」' : '运行代码 (Ctrl+Enter)';
+        setBtnRunningState();
+    }
+
+    function saveDraft(text) {
+        try { localStorage.setItem(STORAGE_KEY, text); } catch (e) { }
+    }
+
+    function loadExample(slug) {
+        fetch('/api/example/' + encodeURIComponent(slug)).then(function (r) {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        }).then(function (d) {
+            currentSlug = slug;
+            loadedTitle = d.title || '';
+            loadedDesc = d.desc || '';
+            $('example-select').value = slug;
+            suppressSave = true;
+            window.TPEditor.setValue(d.code || '');
+            suppressSave = false;
+            applyExampleState(d.kind, loadedTitle, loadedDesc);
+
+            if (d.kind !== 'display') saveDraft(d.code || '');
+
+            $('pane-run').textContent = '（尚未运行——点「▶ 运行」或按 Ctrl+Enter）';
+            $('pane-run').classList.add('pg-pane-empty');
+            $('pane-diag').textContent = '（无编译诊断信息）';
+            $('pane-diag').classList.add('pg-pane-empty');
+            $('tab-extra').textContent = '';
+            $('st-timing').textContent = '';
+            $('st-error').textContent = readOnlyExample ? '仅展示示例：可切换「生成的 C」查看编译产物' : '';
+            resetCPane();
+            switchTab('run');
+            setResultState('已载入示例：' + loadedTitle, null);
+        }).catch(function (err) {
+            setResultState('示例加载失败：' + String(err), false);
+        });
+    }
+
+    function loadExamplesList() {
+        return fetch('/api/examples').then(function (r) { return r.json(); }).then(function (list) {
+            var sel = $('example-select');
+            if (!Array.isArray(list)) return;
+            for (var i = 0; i < list.length; i++) {
+                var opt = document.createElement('option');
+                opt.value = list[i].slug;
+                opt.textContent = list[i].title;
+                sel.appendChild(opt);
+            }
+        }).catch(function () { });
+    }
+
+    function loadCSource(force) {
+        if (cLoading) return;
+        var reqSig = currentSig();
+        if (!force && cLoadedSig === reqSig) return;
+        cLoading = true;
+        $('c-meta-text').textContent = '正在按需编译生成 C 源码…';
+        var codeEl = cCodeEl();
+        codeEl.textContent = '正在生成 C 源码，请稍候…';
+
+        fetch('/api/cgen', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: window.TPEditor.getValue(), flags: currentFlags() })
+        }).then(function (resp) {
+            var retry = resp.headers.get('Retry-After');
+            return resp.json().then(function (data) { return { status: resp.status, retry: retry, data: data }; });
+        }).then(function (res) {
+            var d = res.data || {};
+            var codeOut = cCodeEl();
+            if (res.status === 429 || d.error === 'rate_limited') {
+                cLoadedSig = '';
+                $('c-meta-text').textContent = '当前编译并发已满（429），请稍后重试';
+                codeOut.textContent = '稍后重试' + (res.retry ? '（Retry-After: ' + res.retry + 's）' : '');
+                return;
+            }
+            var c = d.cSource || '';
+            if (c !== '') {
+                if (window.Prism && window.Prism.languages && window.Prism.languages.c) {
+                    codeOut.innerHTML = window.Prism.highlight(c, window.Prism.languages.c, 'c');
+                    codeOut.className = 'language-c';
+                } else {
+                    codeOut.textContent = c;
+                }
+            } else {
+                codeOut.textContent = d.compileOk ? '（未读取到 C 源码）' : '编译失败，未生成 C 源码。\n\n编译诊断：\n' + (d.stderr || '');
+            }
+
+            cLoadedSig = reqSig;
+            var kb = (c.length / 1024).toFixed(1);
+            var meta = d.compileOk
+                ? ('编译成功 · C 源码约 ' + kb + ' KB')
+                : ('编译未通过' + (c !== '' ? '（以下为已生成的 C，供对照）' : '（未产出 C，详见「编译诊断」）'));
+            if (d.cTruncated) meta += ' · C 已截断，仅供阅读';
+            if (cLoadedSig !== currentSig()) meta += ' · 注意：代码已修改，可点「刷新 C」更新';
+            $('c-meta-text').textContent = meta;
+
+            if (!d.compileOk && d.stderr) {
+                $('pane-diag').textContent = d.stderr;
+                $('pane-diag').classList.remove('pg-pane-empty');
+            }
+        }).catch(function (err) {
+            cLoadedSig = '';
+            $('c-meta-text').textContent = 'C 源码请求失败';
+            cCodeEl().textContent = '请求失败：' + String(err);
+        }).then(function () {
+            cLoading = false;
         });
     }
 
     function initEditor() {
         var initial = DEFAULT_CODE;
+        var hadSaved = false;
         try {
             var saved = localStorage.getItem(STORAGE_KEY);
-            if (saved && saved.trim()) initial = saved;
+            if (saved && saved.trim()) { initial = saved; hadSaved = true; }
         } catch (e) { }
         var saveTimer = null;
         window.TPEditor.init($('editor'), initial, function (val) {
+            if (suppressSave || readOnlyExample) return;
             if (saveTimer) clearTimeout(saveTimer);
-            saveTimer = setTimeout(function () {
-                try { localStorage.setItem(STORAGE_KEY, val); } catch (e) { }
-            }, 300);
+            saveTimer = setTimeout(function () { saveDraft(val); }, 300);
         }, function () { runCode(); });
-    }
 
-    function setResultState(text, ok) {
-        var el = $('st-result');
-        el.textContent = text;
-        el.className = ok === true ? 'pg-status-ok' : (ok === false ? 'pg-status-err' : '');
+        try {
+            var ccSaved = localStorage.getItem(CC_KEY);
+            if (ccSaved === 'tcc' || ccSaved === 'gcc' || ccSaved === 'clang') $('cc-select').value = ccSaved;
+        } catch (e) { }
+
+        loadExamplesList().then(function () {
+            if (hadSaved) {
+                currentSlug = '';
+                $('example-select').value = '';
+                $('editor-state').textContent = '本地草稿';
+            } else {
+                loadExample('hello');
+            }
+        });
     }
 
     function runCode() {
         if (running) return;
+        if (readOnlyExample) {
+            setResultState('只读展示示例需先点「转为可编辑副本」', null);
+            return;
+        }
         running = true;
-        var btn = $('run-btn');
-        btn.disabled = true;
-        btn.textContent = '运行中…';
+        setBtnRunningState();
         setResultState('编译运行中…', null);
         $('st-timing').textContent = '';
         $('st-error').textContent = '';
         $('tab-extra').textContent = '';
 
         var code = window.TPEditor.getValue();
+        var cc = currentCc();
         fetch('/api/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: code })
+            body: JSON.stringify({ code: code, flags: currentFlags() })
         }).then(function (resp) {
             var retry = resp.headers.get('Retry-After');
             return resp.json().then(function (data) { return { status: resp.status, retry: retry, data: data }; });
         }).then(function (res) {
             var d = res.data || {};
             var outText = (d.stdout || '');
-            if (d.runStderr) outText += (outText && !outText.endsWith('\n') ? '\n' : '') + d.runStderr;
+            if (d.runStderr) {
+                outText += (outText && !outText.endsWith('\n') ? '\n' : '') + d.runStderr;
+                $('tab-extra').textContent = '已附运行期 stderr，与 stdout 顺序可能不一致';
+            }
             $('pane-run').textContent = outText !== '' ? outText : '（程序没有输出）';
             $('pane-run').classList.toggle('pg-pane-empty', outText === '');
 
@@ -106,9 +289,10 @@
             $('pane-diag').textContent = diag !== '' ? diag : '（无编译诊断信息）';
             $('pane-diag').classList.toggle('pg-pane-empty', diag === '');
 
-            $('st-timing').textContent = '编译 ' + (d.compileMs || 0) + 'ms · 执行 ' + (d.runMs || 0) + 'ms · exit ' + (d.exitCode === null ? '—' : d.exitCode);
+            $('st-timing').textContent = '编译 ' + (d.compileMs || 0) + 'ms · 执行 ' + (d.runMs || 0) + 'ms · exit ' + (d.exitCode === null ? '—' : d.exitCode) + ' · ' + cc;
             if (d.error) {
                 var label = errLabels[d.error] || d.error;
+                if (d.error === 'rate_limited' && res.retry) label += '（Retry-After: ' + res.retry + 's）';
                 $('st-error').textContent = label;
                 setResultState(d.truncated && d.ok ? '运行完成（输出已截断）' : '运行未成功', d.truncated && d.ok);
             } else {
@@ -124,24 +308,41 @@
             }
         }).catch(function (err) {
             $('pane-run').textContent = '请求失败：' + String(err);
+            $('pane-run').classList.remove('pg-pane-empty');
             setResultState('网络或服务异常', false);
             switchTab('run');
         }).then(function () {
             running = false;
-            btn.disabled = false;
-            btn.textContent = '▶ 运行';
+            setBtnRunningState();
         });
     }
 
     window.tphpShareLink = function () {
-        setResultState('分享链接将在 M3 开放（M1 已支持 localStorage 自动暂存）', null);
+        setResultState('分享链接将在 M3 开放（当前支持 localStorage 自动暂存）', null);
     };
 
     $('run-btn').addEventListener('click', runCode);
     $('reset-btn').addEventListener('click', function () {
-        window.TPEditor.setValue(DEFAULT_CODE);
-        try { localStorage.removeItem(STORAGE_KEY); } catch (e) { }
-        setResultState('已重置为示例代码', null);
+        loadExample(currentSlug || 'hello');
+    });
+    $('example-select').addEventListener('change', function () {
+        var slug = this.value;
+        if (slug) loadExample(slug);
+    });
+    $('to-copy-btn').addEventListener('click', function () {
+        readOnlyExample = false;
+        applyExampleState('run', loadedTitle, loadedDesc);
+        $('editor-state').textContent = '可编辑副本';
+        saveDraft(window.TPEditor.getValue());
+        setResultState('已转为可编辑副本，可自行修改或限时运行', null);
+    });
+    $('cc-select').addEventListener('change', function () {
+        try { localStorage.setItem(CC_KEY, currentCc()); } catch (e) { }
+        if (currentTab === 'c') loadCSource(true);
+        $('st-timing').textContent = '当前 C 编译器：' + currentCc();
+    });
+    $('c-refresh-btn').addEventListener('click', function () {
+        loadCSource(true);
     });
     document.addEventListener('keydown', function (e) {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -195,7 +396,7 @@
 
     fetch('/api/version').then(function (r) { return r.json(); }).then(function (d) {
         $('ver-label').textContent = 'v' + (d.playground || '') + ' · tphp ' + (d.tphp || '');
-        $('st-backend').textContent = 'TinyPHP ' + (d.tphp || '');
+        $('st-backend').textContent = 'playground v' + (d.playground || '') + ' · tphp ' + (d.tphp || '');
     }).catch(function () { });
 
     initEditor();

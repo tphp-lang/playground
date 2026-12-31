@@ -1,0 +1,20 @@
+// @title: HTTP 服务器（仅展示）
+// @desc: Http\Web 最小路由服务器——run() 长驻阻塞，默认只读展示不适合限时运行
+// @kind: display
+use Http\Web;
+use Http\Request;
+use Http\Response;
+
+function main(): void
+{
+    $web = new Web(8080, "assets");
+
+    $web->route("/", function ($req: Request): Response {
+        return new Response(200, "Hello from TinyPHP Http\\Web!\n", "text/plain; charset=utf-8");
+    })->route("/api/ping", function ($req: Request): Response {
+        return new Response(200, "{\"pong\":true}", "application/json; charset=utf-8");
+    });
+
+    println("listening on http://localhost:8080");
+    $web->run();
+}

@@ -1,0 +1,46 @@
+{
+    "examples": [
+        {
+            "slug": "hello",
+            "title": "最小 Hello",
+            "desc": "第一个 TinyPHP 程序：println 输出一行",
+            "kind": "run"
+        },
+        {
+            "slug": "types",
+            "title": "类型与声明语法",
+            "desc": "name-first 声明（$name: type）、类型自动推导、数组与可空类型",
+            "kind": "run"
+        },
+        {
+            "slug": "struct-class",
+            "title": "结构体与类",
+            "desc": "struct 字面量与方法链式调用、class 继承与方法重写",
+            "kind": "run"
+        },
+        {
+            "slug": "error-panic",
+            "title": "错误处理与 panic",
+            "desc": "?T 与 !T 的区别、or 兜底与 ERR、未捕获错误触发 panic（退出码 1）",
+            "kind": "run"
+        },
+        {
+            "slug": "json",
+            "title": "JSON 编解码",
+            "desc": "Json::encode 与强类型 Json::decode（按目标类型直接映射字段）",
+            "kind": "run"
+        },
+        {
+            "slug": "threads",
+            "title": "多线程并行计算",
+            "desc": "Threads spawnDetached 起线程 + IntChan 通道阻塞汇总结果",
+            "kind": "run"
+        },
+        {
+            "slug": "http-server",
+            "title": "HTTP 服务器（仅展示）",
+            "desc": "Http\\Web 最小路由服务器——run() 长驻阻塞，默认只读展示不适合限时运行",
+            "kind": "display"
+        }
+    ]
+}

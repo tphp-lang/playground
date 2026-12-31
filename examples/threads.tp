@@ -1,0 +1,30 @@
+// @title: 多线程并行计算
+// @desc: Threads spawnDetached 起线程 + IntChan 通道阻塞汇总结果
+// @kind: run
+use Threads\IntChan;
+use function Threads\spawnDetached;
+
+function main(): void
+{
+    $ch = new IntChan(8);
+    $workers = 4;
+
+    for ($w = 1; $w <= $workers; $w++) {
+        $id = $w;
+        spawnDetached(function () use ($ch, $id): void {
+            $sum = 0;
+            for ($i = 1; $i <= 25000; $i++) {
+                $sum = $sum + $i;
+            }
+            $ch->send($id * $sum);
+        });
+    }
+
+    $total = 0;
+    for ($k = 0; $k < $workers; $k++) {
+        $part = $ch->recv() or { 0 };
+        println("received partial #" + strval($k + 1) + ": " + strval($part));
+        $total = $total + $part;
+    }
+    println("total = " + strval($total));
+}

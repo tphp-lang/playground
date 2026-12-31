@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -33,6 +34,9 @@
 #include <time.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <dirent.h>
+#include <pthread.h>
 #include <poll.h>
 #endif
 
@@ -118,14 +122,19 @@ static int pg_free_mb(const char *path) {
 }
 
 static int pg_seq(void) {
-    static int counter = 0;
-    counter++;
 #ifdef _WIN32
+    static volatile LONG counter = 1000;
+    LONG c = InterlockedIncrement(&counter);
     unsigned long tick = (unsigned long)GetTickCount();
 #else
+    static pthread_mutex_t seq_mu = PTHREAD_MUTEX_INITIALIZER;
+    static unsigned long counter = 1000;
+    pthread_mutex_lock(&seq_mu);
+    unsigned long c = ++counter;
+    pthread_mutex_unlock(&seq_mu);
     unsigned long tick = (unsigned long)(time(NULL) * 1000UL);
 #endif
-    int v = (int)((tick * 131UL + (unsigned long)counter * 7919UL) & 0x7fffffffUL);
+    int v = (int)((tick * 131UL + (unsigned long)c * 7919UL) & 0x7fffffffUL);
     return v > 1000 ? v : v + 10000;
 }
 
@@ -498,6 +507,226 @@ static int pg_run(void *ctx_ptr, const char *workdir, int timeout_ms, int max_by
     free(outBuf);
     free(errBuf);
     return timedOut ? 1 : 0;
+}
+
+/* ==================== Cgen 缓存：原子替换与 LRU 维护 ====================
+ * 以下三个接口约定由调用方（TP 侧 cacheMu 互斥锁）串行调用，
+ * 保证 g_pg_lru_clock 单调时钟无需额外加锁即可严格递增。
+ */
+
+/* 原子替换：同目录临时文件 rename 到目标名（Windows 用 MoveFileEx 覆盖已有目标） */
+static int pg_atomic_replace(const char *tmp_path, const char *dst_path) {
+    if (tmp_path == NULL || dst_path == NULL) return 0;
+#ifdef _WIN32
+    return MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
+#else
+    return rename(tmp_path, dst_path) == 0 ? 1 : 0;
+#endif
+}
+
+typedef struct {
+    char name[512];
+    long long mtime;
+    long long size;
+} PgCgenFile;
+
+static long long pg_wall_ms(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    ULARGE_INTEGER u;
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (long long)(u.QuadPart / 10000ULL - 11644473600000ULL);
+#else
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (long long)tv.tv_sec * 1000LL + (long long)(tv.tv_usec / 1000);
+#endif
+}
+
+static long long pg_ft_to_ms(DWORD hi, DWORD lo) {
+    ULARGE_INTEGER u;
+    u.HighPart = hi;
+    u.LowPart = lo;
+    return (long long)(u.QuadPart / 10000ULL - 11644473600000ULL);
+}
+
+static long long pg_get_mtime_ms(const char *path) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &info)) return -1;
+    return pg_ft_to_ms(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime);
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+#ifdef __APPLE__
+    return (long long)st.st_mtimespec.tv_sec * 1000LL + (long long)(st.st_mtimespec.tv_nsec / 1000000L);
+#else
+    return (long long)st.st_mtim.tv_sec * 1000LL + (long long)(st.st_mtim.tv_nsec / 1000000L);
+#endif
+#endif
+}
+
+static void pg_set_mtime_ms(const char *path, long long ms) {
+#ifdef _WIN32
+    HANDLE h = CreateFileA(path, FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    ULARGE_INTEGER u;
+    u.QuadPart = (unsigned long long)(ms + 11644473600000LL) * 10000ULL;
+    FILETIME ft;
+    ft.dwLowDateTime = u.LowPart;
+    ft.dwHighDateTime = u.HighPart;
+    SetFileTime(h, NULL, NULL, &ft);
+    CloseHandle(h);
+#else
+    struct timeval tv[2];
+    tv[0].tv_sec = (time_t)(ms / 1000);
+    tv[0].tv_usec = (suseconds_t)((ms % 1000) * 1000);
+    tv[1] = tv[0];
+    (void)utimes(path, tv);
+#endif
+}
+
+static int pg_is_json_entry(const char *name) {
+    size_t n = strlen(name);
+    if (n < 6 || n >= 500) return 0;
+    if (name[0] == '.') return 0;
+    return strcmp(name + n - 5, ".json") == 0;
+}
+
+/* 扫描 cache/cgen 下 *.json 普通文件（结果 mtime 仅作初值参考） */
+static void pg_scan_cgen(const char *dir, PgCgenFile **out_arr, int *out_count) {
+    *out_arr = NULL;
+    *out_count = 0;
+    int cap = 128, n = 0;
+    PgCgenFile *arr = (PgCgenFile *)malloc((size_t)cap * sizeof(PgCgenFile));
+    if (arr == NULL) return;
+
+#ifdef _WIN32
+    size_t plen = strlen(dir) + 8;
+    char *pat = (char *)malloc(plen);
+    if (pat == NULL) { free(arr); return; }
+    snprintf(pat, plen, "%s/*.json", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    free(pat);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (!pg_is_json_entry(fd.cFileName)) continue;
+            if (n >= cap) {
+                cap *= 2;
+                PgCgenFile *na = (PgCgenFile *)realloc(arr, (size_t)cap * sizeof(PgCgenFile));
+                if (na == NULL) break;
+                arr = na;
+            }
+            PgCgenFile *r = &arr[n];
+            size_t nl = strlen(fd.cFileName);
+            memcpy(r->name, fd.cFileName, nl + 1);
+            r->mtime = pg_ft_to_ms(fd.ftLastWriteTime.dwHighDateTime, fd.ftLastWriteTime.dwLowDateTime);
+            r->size = (long long)(((unsigned long long)fd.nFileSizeHigh << 32) | (unsigned long long)fd.nFileSizeLow);
+            n++;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *dp = opendir(dir);
+    if (dp != NULL) {
+        struct dirent *de;
+        while ((de = readdir(dp)) != NULL) {
+            if (!pg_is_json_entry(de->d_name)) continue;
+            char full[1024];
+            int w = snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+            if (w <= 0 || (size_t)w >= sizeof(full)) continue;
+            struct stat st;
+            if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            if (n >= cap) {
+                cap *= 2;
+                PgCgenFile *na = (PgCgenFile *)realloc(arr, (size_t)cap * sizeof(PgCgenFile));
+                if (na == NULL) break;
+                arr = na;
+            }
+            PgCgenFile *r = &arr[n];
+            size_t nl = strlen(de->d_name);
+            memcpy(r->name, de->d_name, nl + 1);
+#ifdef __APPLE__
+            r->mtime = (long long)st.st_mtimespec.tv_sec * 1000LL + (long long)(st.st_mtimespec.tv_nsec / 1000000L);
+#else
+            r->mtime = (long long)st.st_mtim.tv_sec * 1000LL + (long long)(st.st_mtim.tv_nsec / 1000000L);
+#endif
+            r->size = (long long)st.st_size;
+            n++;
+        }
+        closedir(dp);
+    }
+#endif
+    *out_arr = arr;
+    *out_count = n;
+}
+
+static long long g_pg_lru_clock = 0;
+static int g_pg_clock_ready = 0;
+
+/* 首次调用时以「当前墙钟与目录内已有最大 mtime 的较大者」为基准，保证跨重启仍严格递增 */
+static void pg_ensure_clock(const char *dir) {
+    if (g_pg_clock_ready) return;
+    long long mx = pg_wall_ms();
+    PgCgenFile *arr = NULL;
+    int n = 0;
+    pg_scan_cgen(dir, &arr, &n);
+    for (int i = 0; i < n; i++) {
+        if (arr[i].mtime > mx) mx = arr[i].mtime;
+    }
+    free(arr);
+    g_pg_lru_clock = mx;
+    g_pg_clock_ready = 1;
+}
+
+/* 写入或命中后推进文件的 LRU 时间戳 */
+static void pg_cache_touch(const char *dir, const char *path) {
+    if (dir == NULL || path == NULL) return;
+    pg_ensure_clock(dir);
+    g_pg_lru_clock++;
+    pg_set_mtime_ms(path, g_pg_lru_clock);
+}
+
+static int pg_cmp_cgen_file(const void *a, const void *b) {
+    const PgCgenFile *fa = (const PgCgenFile *)a;
+    const PgCgenFile *fb = (const PgCgenFile *)b;
+    if (fa->mtime < fb->mtime) return -1;
+    if (fa->mtime > fb->mtime) return 1;
+    return strcmp(fa->name, fb->name);
+}
+
+/* 按 mtime 从旧到新淘汰，直到同时满足条数与总字节双上限；返回剩余条数 */
+static int pg_cache_prune(const char *dir, int max_count, long long max_bytes) {
+    if (dir == NULL) return 0;
+    if (max_count < 1) max_count = 1;
+    pg_ensure_clock(dir);
+    PgCgenFile *arr = NULL;
+    int n = 0;
+    pg_scan_cgen(dir, &arr, &n);
+    if (n <= 0) { free(arr); return 0; }
+    qsort(arr, (size_t)n, sizeof(PgCgenFile), pg_cmp_cgen_file);
+
+    long long total = 0;
+    for (int i = 0; i < n; i++) total += arr[i].size;
+    long long count = n;
+
+    for (int i = 0; i < n && (count > (long long)max_count || total > max_bytes); i++) {
+        char full[1024];
+        int w = snprintf(full, sizeof(full), "%s/%s", dir, arr[i].name);
+        if (w <= 0 || (size_t)w >= sizeof(full)) continue;
+        if (remove(full) == 0 || errno == ENOENT) {
+            total -= arr[i].size;
+            count--;
+        }
+    }
+    free(arr);
+    return (int)count;
 }
 
 #endif /* PG_RUNNER_PROC_H */

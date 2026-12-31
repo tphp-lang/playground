@@ -78,7 +78,7 @@ let runShortcutCb = null;
 const roComp = new Compartment();
 
 const basicSetup = [
-  roComp.of(EditorState.readOnly.of(false)),
+  roComp.of([EditorState.readOnly.of(false), EditorView.editable.of(true)]),
   lineNumbers(),
   highlightSpecialChars(),
   history(),
@@ -123,6 +123,7 @@ window.TPEditor = {
   },
   setReadOnly(ro) {
     if (!view) return;
-    view.dispatch({ effects: roComp.reconfigure(EditorState.readOnly.of(!!ro)) });
-  }
+    view.dispatch({ effects: roComp.reconfigure([EditorState.readOnly.of(!!ro), EditorView.editable.of(!ro)]) });
+  },
+  isReadOnly() { return view ? view.state.readOnly : false; }
 };

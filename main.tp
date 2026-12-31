@@ -13,11 +13,128 @@ class RunRequest
     public $flags: string[] = [];
 }
 
-// JSON 字符串字面量编码（支持 null 字段由调用方自行拼接）
+class ExampleMeta
+{
+    public $slug: string = "";
+    public $title: string = "";
+    public $desc: string = "";
+    public $kind: string = "run";
+}
+
+class ExampleIndex
+{
+    public $examples: ExampleMeta[] = [];
+}
+
+// 严格 slug 字符校验（首字符字母数字，其余字母数字或连字符——不含点号与任何路径分隔符）
+function pgIsValidSlug($s: string): bool
+{
+    $n = $s->length();
+    if ($n < 1 || $n > 64) {
+        return false;
+    }
+    for ($i = 0; $i < $n; $i++) {
+        $b = $s->byteAt($i);
+        $alnum = ($b >= 97 && $b <= 122) || ($b >= 48 && $b <= 57);
+        if ($i == 0) {
+            if (!$alnum) {
+                return false;
+            }
+        } elseif (!$alnum && $b != 45) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 示例白名单：启动时由 index.json 建立 slug → 源文件路径固定映射，用户输入只查表不拼路径
+class ExampleStore
+{
+    public static $items: ExampleMeta[];
+    public static $files: string[];
+
+    public static function load($root: string): void
+    {
+        self::$items = [];
+        self::$files = [];
+        $raw = readFile($root + "/examples/index.json") or { "" };
+        if ($raw == "") {
+            println("[examples] warning: examples/index.json missing or unreadable");
+            return;
+        }
+        $parseOk = true;
+        $idx: ExampleIndex = Json::decode($raw) or { $parseOk = false; new ExampleIndex(); };
+        if (!$parseOk) {
+            println("[examples] warning: examples/index.json decode failed");
+            return;
+        }
+        $n = $idx->examples->length();
+        for ($i = 0; $i < $n; $i++) {
+            $it = $idx->examples[$i];
+            if (!pgIsValidSlug($it->slug)) {
+                continue;
+            }
+            if (ExampleStore::findIndex($it->slug) >= 0) {
+                continue;
+            }
+            self::$items->push($it);
+            self::$files->push($root + "/examples/" + $it->slug + ".tp");
+        }
+    }
+
+    public static function findIndex($slug: string): int
+    {
+        $n = self::$items->length();
+        for ($i = 0; $i < $n; $i++) {
+            if (self::$items[$i]->slug == $slug) {
+                return $i;
+            }
+        }
+        return -1;
+    }
+
+    public static function listJson(): string
+    {
+        $parts: string[] = [];
+        $n = self::$items->length();
+        for ($i = 0; $i < $n; $i++) {
+            $it = self::$items[$i];
+            $parts->push("{\"slug\":" + jsonStr($it->slug) +
+                ",\"title\":" + jsonStr($it->title) +
+                ",\"kind\":" + jsonStr($it->kind) + "}");
+        }
+        return "[" + pgJoinSep($parts, ",") + "]";
+    }
+
+    public static function detailJson($slug: string): ?string
+    {
+        if (!pgIsValidSlug($slug)) {
+            return null;
+        }
+        $idx = ExampleStore::findIndex($slug);
+        if ($idx < 0) {
+            return null;
+        }
+        $it = self::$items[$idx];
+        $code = readFile(self::$files[$idx]) or { "" };
+        if ($code == "") {
+            return null;
+        }
+        return "{" +
+            "\"title\":" + jsonStr($it->title) +
+            ",\"code\":" + jsonStr($code) +
+            ",\"kind\":" + jsonStr($it->kind) +
+            ",\"desc\":" + jsonStr($it->desc) +
+            "}";
+    }
+}
+
+// JSON 字符串字面量编码（安全字符成段切片 + 二分归并，256KB C 文本也无 O(n^2) 开销）
 function jsonStr($s: string): string
 {
     $hex = "0123456789abcdef";
-    $out = "\"";
+    $parts: string[] = [];
+    $parts->push("\"");
     $n = $s->length();
     $i = 0;
     for (true) {
@@ -25,30 +142,45 @@ function jsonStr($s: string): string
             break;
         }
         $b = $s->byteAt($i);
+        if ($b >= 32 && $b != 34 && $b != 92) {
+            $j = $i + 1;
+            for (true) {
+                if ($j >= $n) {
+                    break;
+                }
+                $c = $s->byteAt($j);
+                if ($c < 32 || $c == 34 || $c == 92) {
+                    break;
+                }
+                $j = $j + 1;
+            }
+            $parts->push($s->substrBytes($i, $j - $i));
+            $i = $j;
+            continue;
+        }
         if ($b == 34) {
-            $out = $out + "\\\"";
+            $parts->push("\\\"");
         } elseif ($b == 92) {
-            $out = $out + "\\\\";
+            $parts->push("\\\\");
         } elseif ($b == 10) {
-            $out = $out + "\\n";
+            $parts->push("\\n");
         } elseif ($b == 13) {
-            $out = $out + "\\r";
+            $parts->push("\\r");
         } elseif ($b == 9) {
-            $out = $out + "\\t";
+            $parts->push("\\t");
         } elseif ($b == 8) {
-            $out = $out + "\\b";
+            $parts->push("\\b");
         } elseif ($b == 12) {
-            $out = $out + "\\f";
-        } elseif ($b < 32) {
+            $parts->push("\\f");
+        } else {
             $hi = ($b - ($b % 16)) / 16;
             $lo = $b % 16;
-            $out = $out + "\\u00" + $hex->substrBytes($hi, 1) + $hex->substrBytes($lo, 1);
-        } else {
-            $out = $out + $s->substrBytes($i, 1);
+            $parts->push("\\u00" + $hex->substrBytes($hi, 1) + $hex->substrBytes($lo, 1));
         }
         $i = $i + 1;
     }
-    return $out + "\"";
+    $parts->push("\"");
+    return pgJoinSep($parts, "");
 }
 
 function outcomeJson($r: RunOutcome): string
@@ -84,6 +216,11 @@ function jsonResp($status: int, $body: string, $headers: string[] = []): Respons
     return new Response($status, $body, "application/json; charset=utf-8", $headers);
 }
 
+function badJsonResp($msg: string): Response
+{
+    return jsonResp(200, Cgen::entryJson("", $msg, false, false, "bad_request"));
+}
+
 function main(): void
 {
     $rootEnv = getenv("PLAYGROUND_ROOT");
@@ -93,6 +230,7 @@ function main(): void
     Runner::init();
     Runner::enableUnbuffered();
     Runner::sweepStale($root);
+    ExampleStore::load($root);
 
     $assetsDir = $root + "/assets";
     $viewFile = $root + "/view/index.html";
@@ -133,6 +271,43 @@ function main(): void
         }
         println("[api/run] result=" + $errLabel + " compileMs=" + strval($r->compileMs) + " runMs=" + strval($r->runMs));
         return jsonResp($r->status, outcomeJson($r), $headers);
+    })->route("/api/cgen", function ($req: Request) use ($cfg, $root): Response {
+        if ($req->method() != "POST") {
+            return jsonResp(405, "{\"error\":\"method_not_allowed\"}", ["Allow: POST"]);
+        }
+        $body = $req->body();
+        if ($body->length() > $cfg->codeLimitBytes + 4096) {
+            return badJsonResp("request body too large");
+        }
+        $parseOk = true;
+        $reqObj: RunRequest = Json::decode($body) or { $parseOk = false; new RunRequest(); };
+        if (!$parseOk) {
+            return badJsonResp("invalid JSON body (expected {code: string, flags?: string[]})");
+        }
+        $cr = Cgen::getCgen($reqObj->code, $reqObj->flags, $cfg, $root);
+        $headers: string[] = [];
+        if ($cr->retryAfter > 0) {
+            $headers->push("Retry-After: " + strval($cr->retryAfter));
+        }
+        println("[api/cgen] status=" + strval($cr->status));
+        return jsonResp($cr->status, $cr->body, $headers);
+    })->route("/api/examples", function ($req: Request): Response {
+        if ($req->method() != "GET") {
+            return jsonResp(405, "{\"error\":\"method_not_allowed\"}", ["Allow: GET"]);
+        }
+        return jsonResp(200, ExampleStore::listJson());
+    })->route("/api/example/:slug", function ($req: Request): Response {
+        if ($req->method() != "GET") {
+            return jsonResp(405, "{\"error\":\"method_not_allowed\"}", ["Allow: GET"]);
+        }
+        $slug = $req->param("slug");
+        if ($slug != null) {
+            $j = ExampleStore::detailJson($slug);
+            if ($j != null) {
+                return jsonResp(200, $j);
+            }
+        }
+        return jsonResp(404, "{\"error\":\"not_found\"}");
     })->route("/api/version", function ($req: Request): Response {
         return jsonResp(200, "{\"playground\":" + jsonStr(PG_VERSION) +
             ",\"tphp\":" + jsonStr(TPHP_VERSION) + "}");
