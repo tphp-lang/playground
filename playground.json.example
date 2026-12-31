@@ -7,9 +7,6 @@
   "codeLimitBytes": 16384,
   "rateLimitPerMin": 10,
   "trustedProxy": false,
-  "cgenCacheMax": 64,
-  "cgenCacheMaxBytes": 16777216,
-  "cgenSourceLimitBytes": 262144,
   "tphpBin": "tphp",
   "tphpMain": "",
   "compiler": "tcc"

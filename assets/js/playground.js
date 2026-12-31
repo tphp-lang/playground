@@ -15,7 +15,6 @@
     ].join('\n');
 
     var STORAGE_KEY = 'tphp-pg-code-v1';
-    var CC_KEY = 'tphp-pg-cc-v1';
     var LEFT_KEY = 'tphp-pg-left-pct';
 
     var errLabels = {
@@ -38,23 +37,8 @@
     var loadedTitle = '';
     var loadedDesc = '';
     var suppressSave = false;
-    var cLoading = false;
-    var cLoadedSig = '';
 
     function $(id) { return document.getElementById(id); }
-
-    function currentCc() {
-        var v = $('cc-select').value;
-        return (v === 'tcc' || v === 'gcc' || v === 'clang') ? v : 'tcc';
-    }
-
-    function currentFlags() {
-        return ['--cc', currentCc()];
-    }
-
-    function currentSig() {
-        return window.TPEditor.getValue() + '\n--cc ' + currentCc();
-    }
 
     function setResultState(text, ok) {
         var el = $('st-result');
@@ -68,25 +52,8 @@
         btn.textContent = running ? '运行中…' : '▶ 运行';
     }
 
-    function cCodeEl() {
-        var pre = $('pane-c-pre');
-        var code = pre.querySelector('code');
-        if (!code) {
-            pre.innerHTML = '';
-            code = document.createElement('code');
-            code.className = 'language-c';
-            pre.appendChild(code);
-        }
-        return code;
-    }
-
-    function resetCPane() {
-        cLoadedSig = '';
-        $('c-meta-text').textContent = '点开此 Tab 时按需编译生成 C（运行过的代码直接命中缓存）';
-        cCodeEl().textContent = '';
-    }
-
     function switchTab(name) {
+        if (name !== 'diag') name = 'run';
         currentTab = name;
         var btns = document.querySelectorAll('.pg-tab-btn');
         for (var i = 0; i < btns.length; i++) {
@@ -94,8 +61,6 @@
         }
         $('pane-run').classList.toggle('show', name === 'run');
         $('pane-diag').classList.toggle('show', name === 'diag');
-        $('pane-c').classList.toggle('show', name === 'c');
-        if (name === 'c') loadCSource();
     }
 
     var tabBtns = document.querySelectorAll('.pg-tab-btn');
@@ -142,8 +107,7 @@
             $('pane-diag').classList.add('pg-pane-empty');
             $('tab-extra').textContent = '';
             $('st-timing').textContent = '';
-            $('st-error').textContent = readOnlyExample ? '仅展示示例：可切换「生成的 C」查看编译产物' : '';
-            resetCPane();
+            $('st-error').textContent = readOnlyExample ? '仅展示示例，需转为可编辑副本后运行' : '';
             switchTab('run');
             setResultState('已载入示例：' + loadedTitle, null);
         }).catch(function (err) {
@@ -164,68 +128,72 @@
         }).catch(function () { });
     }
 
-    function loadCSource(force) {
-        if (cLoading) return;
-        var reqSig = currentSig();
-        if (!force && cLoadedSig === reqSig) return;
-        cLoading = true;
-        $('c-meta-text').textContent = '正在按需编译生成 C 源码…';
-        var codeEl = cCodeEl();
-        codeEl.textContent = '正在生成 C 源码，请稍候…';
+    function runCode() {
+        if (running) return;
+        if (readOnlyExample) {
+            setResultState('只读展示示例需先点「转为可编辑副本」', null);
+            return;
+        }
+        running = true;
+        setBtnRunningState();
+        setResultState('编译运行中…', null);
+        $('st-timing').textContent = '';
+        $('st-error').textContent = '';
+        $('tab-extra').textContent = '';
 
-        fetch('/api/cgen', {
+        var code = window.TPEditor.getValue();
+        fetch('/api/run', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: window.TPEditor.getValue(), flags: currentFlags() })
+            body: JSON.stringify({ code: code })
         }).then(function (resp) {
             var retry = resp.headers.get('Retry-After');
             return resp.json().then(function (data) { return { status: resp.status, retry: retry, data: data }; });
         }).then(function (res) {
             var d = res.data || {};
-            var codeOut = cCodeEl();
-            if (res.status === 429 || d.error === 'rate_limited') {
-                cLoadedSig = '';
-                $('c-meta-text').textContent = '当前编译并发已满（429），请稍后重试';
-                codeOut.textContent = '稍后重试' + (res.retry ? '（Retry-After: ' + res.retry + 's）' : '');
-                return;
+            var outText = (d.stdout || '');
+            if (d.runStderr) {
+                outText += (outText && !outText.endsWith('\n') ? '\n' : '') + d.runStderr;
+                $('tab-extra').textContent = '已附运行期 stderr，与 stdout 顺序可能不一致';
             }
-            var c = d.cSource || '';
-            if (c !== '') {
-                if (window.Prism && window.Prism.languages && window.Prism.languages.c) {
-                    codeOut.innerHTML = window.Prism.highlight(c, window.Prism.languages.c, 'c');
-                    codeOut.className = 'language-c';
-                } else {
-                    codeOut.textContent = c;
-                }
+            $('pane-run').textContent = outText !== '' ? outText : '（程序没有输出）';
+            $('pane-run').classList.toggle('pg-pane-empty', outText === '');
+
+            var diag = d.stderr || '';
+            $('pane-diag').textContent = diag !== '' ? diag : '（无编译诊断信息）';
+            $('pane-diag').classList.toggle('pg-pane-empty', diag === '');
+
+            $('st-timing').textContent = '编译 ' + (d.compileMs || 0) + 'ms · 执行 ' + (d.runMs || 0) + 'ms · exit ' + (d.exitCode === null ? '—' : d.exitCode);
+            if (d.error) {
+                var label = errLabels[d.error] || d.error;
+                if (d.error === 'rate_limited' && res.retry) label += '（Retry-After: ' + res.retry + 's）';
+                $('st-error').textContent = label;
+                setResultState(d.truncated && d.ok ? '运行完成（输出已截断）' : '运行未成功', d.truncated && d.ok);
             } else {
-                codeOut.textContent = d.compileOk ? '（未读取到 C 源码）' : '编译失败，未生成 C 源码。\n\n编译诊断：\n' + (d.stderr || '');
+                setResultState(d.ok ? '运行成功' : '未成功', !!d.ok);
             }
 
-            cLoadedSig = reqSig;
-            var kb = (c.length / 1024).toFixed(1);
-            var meta = d.compileOk
-                ? ('编译成功 · C 源码约 ' + kb + ' KB')
-                : ('编译未通过' + (c !== '' ? '（以下为已生成的 C，供对照）' : '（未产出 C，详见「编译诊断」）'));
-            if (d.cTruncated) meta += ' · C 已截断，仅供阅读';
-            if (cLoadedSig !== currentSig()) meta += ' · 注意：代码已修改，可点「刷新 C」更新';
-            $('c-meta-text').textContent = meta;
-
-            if (!d.compileOk && d.stderr) {
-                $('pane-diag').textContent = d.stderr;
-                $('pane-diag').classList.remove('pg-pane-empty');
+            if (res.status === 429) {
+                switchTab('diag');
+            } else if (d.error === 'compile_error' || d.error === 'compile_timeout') {
+                switchTab('diag');
+            } else {
+                switchTab('run');
             }
         }).catch(function (err) {
-            cLoadedSig = '';
-            $('c-meta-text').textContent = 'C 源码请求失败';
-            cCodeEl().textContent = '请求失败：' + String(err);
+            $('pane-run').textContent = '请求失败：' + String(err);
+            $('pane-run').classList.remove('pg-pane-empty');
+            setResultState('网络或服务异常', false);
+            switchTab('run');
         }).then(function () {
-            cLoading = false;
+            running = false;
+            setBtnRunningState();
         });
     }
 
-    // ---------------- M3：URL hash 压缩分享 ----------------
+    // ---------------- 分享（纯前端 URL hash） ----------------
     var SHARE_HASH_PREFIX = '#s=';
-    var MAX_SHARE_DECOMPRESS_BYTES = 65536; // 解压上限保护，防压缩炸弹
+    var MAX_SHARE_DECOMPRESS_BYTES = 65536;
     var toastTimer = null;
 
     function showToast(text, kind, ms) {
@@ -330,7 +298,6 @@
         $('tab-extra').textContent = '';
         $('st-timing').textContent = '';
         $('st-error').textContent = '';
-        resetCPane();
         switchTab('run');
     }
 
@@ -427,14 +394,8 @@
             saveTimer = setTimeout(function () { saveDraft(val); }, 300);
         }, function () { runCode(); });
 
-        try {
-            var ccSaved = localStorage.getItem(CC_KEY);
-            if (ccSaved === 'tcc' || ccSaved === 'gcc' || ccSaved === 'clang') $('cc-select').value = ccSaved;
-        } catch (e) { }
-
         loadExamplesList().then(function () {
             if (shareLoaded) {
-                // 分享链接载入不覆盖 localStorage 原有草稿（除非用户随后手动编辑）
                 applySharedCode(initial, '分享代码');
                 setResultState('已从分享链接还原代码（可编辑）', true);
             } else if (hadSaved) {
@@ -463,70 +424,6 @@
         });
     }
 
-    function runCode() {
-        if (running) return;
-        if (readOnlyExample) {
-            setResultState('只读展示示例需先点「转为可编辑副本」', null);
-            return;
-        }
-        running = true;
-        setBtnRunningState();
-        setResultState('编译运行中…', null);
-        $('st-timing').textContent = '';
-        $('st-error').textContent = '';
-        $('tab-extra').textContent = '';
-
-        var code = window.TPEditor.getValue();
-        var cc = currentCc();
-        fetch('/api/run', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: code, flags: currentFlags() })
-        }).then(function (resp) {
-            var retry = resp.headers.get('Retry-After');
-            return resp.json().then(function (data) { return { status: resp.status, retry: retry, data: data }; });
-        }).then(function (res) {
-            var d = res.data || {};
-            var outText = (d.stdout || '');
-            if (d.runStderr) {
-                outText += (outText && !outText.endsWith('\n') ? '\n' : '') + d.runStderr;
-                $('tab-extra').textContent = '已附运行期 stderr，与 stdout 顺序可能不一致';
-            }
-            $('pane-run').textContent = outText !== '' ? outText : '（程序没有输出）';
-            $('pane-run').classList.toggle('pg-pane-empty', outText === '');
-
-            var diag = d.stderr || '';
-            $('pane-diag').textContent = diag !== '' ? diag : '（无编译诊断信息）';
-            $('pane-diag').classList.toggle('pg-pane-empty', diag === '');
-
-            $('st-timing').textContent = '编译 ' + (d.compileMs || 0) + 'ms · 执行 ' + (d.runMs || 0) + 'ms · exit ' + (d.exitCode === null ? '—' : d.exitCode) + ' · ' + cc;
-            if (d.error) {
-                var label = errLabels[d.error] || d.error;
-                if (d.error === 'rate_limited' && res.retry) label += '（Retry-After: ' + res.retry + 's）';
-                $('st-error').textContent = label;
-                setResultState(d.truncated && d.ok ? '运行完成（输出已截断）' : '运行未成功', d.truncated && d.ok);
-            } else {
-                setResultState(d.ok ? '运行成功' : '未成功', !!d.ok);
-            }
-
-            if (res.status === 429) {
-                switchTab('diag');
-            } else if (d.error === 'compile_error' || d.error === 'compile_timeout') {
-                switchTab('diag');
-            } else {
-                switchTab('run');
-            }
-        }).catch(function (err) {
-            $('pane-run').textContent = '请求失败：' + String(err);
-            $('pane-run').classList.remove('pg-pane-empty');
-            setResultState('网络或服务异常', false);
-            switchTab('run');
-        }).then(function () {
-            running = false;
-            setBtnRunningState();
-        });
-    }
-
     $('share-btn').addEventListener('click', function () { shareCode(); });
     $('run-btn').addEventListener('click', runCode);
     $('reset-btn').addEventListener('click', function () {
@@ -542,14 +439,6 @@
         $('editor-state').textContent = '可编辑副本';
         saveDraft(window.TPEditor.getValue());
         setResultState('已转为可编辑副本，可自行修改或限时运行', null);
-    });
-    $('cc-select').addEventListener('change', function () {
-        try { localStorage.setItem(CC_KEY, currentCc()); } catch (e) { }
-        if (currentTab === 'c') loadCSource(true);
-        $('st-timing').textContent = '当前 C 编译器：' + currentCc();
-    });
-    $('c-refresh-btn').addEventListener('click', function () {
-        loadCSource(true);
     });
     document.addEventListener('keydown', function (e) {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {

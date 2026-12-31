@@ -155,13 +155,14 @@ const meta = await evalJs(`({
   ver: document.getElementById('ver-label').textContent,
   backend: document.getElementById('st-backend').textContent,
   selected: document.getElementById('example-select').value,
-  cc: document.getElementById('cc-select').value,
+  hasCcSelect: !!document.getElementById('cc-select'),
+  hasCTab: !!document.querySelector('[data-tab="c"]') || !!document.getElementById('pane-c'),
+  tabCount: document.querySelectorAll('.pg-tab-btn').length,
   runVisible: getComputedStyle(document.getElementById('pane-run')).display !== 'none',
-  prismC: !!(window.Prism && window.Prism.languages && window.Prism.languages.c)
 })`);
 check(meta.title.includes('TinyPHP Playground') && meta.runVisible, 'page title & default output pane ok');
 check(meta.ver.includes('tphp') && meta.backend.startsWith('playground v') && meta.backend.includes('tphp'), 'version labels loaded (topbar + status bar)', JSON.stringify(meta));
-check(meta.selected === 'hello' && meta.cc === 'tcc' && meta.prismC, 'default example=hello, default cc=tcc, Prism C loaded', JSON.stringify(meta));
+check(meta.selected === 'hello' && !meta.hasCcSelect && !meta.hasCTab && meta.tabCount === 2, 'no compiler dropdown, no generated-C tab; only run/diag tabs remain', JSON.stringify(meta));
 
 // 运行默认示例
 await evalJs(`document.getElementById('run-btn').click()`);
@@ -170,21 +171,9 @@ const runOut = await evalJs(`({
   text: document.getElementById('pane-run').textContent,
   timing: document.getElementById('st-timing').textContent
 })`);
-check(runOut.text.includes('hello tinyphp') && runOut.timing.includes('· tcc'), 'stdout and timing/cc indicator shown', JSON.stringify(runOut));
-
-// 点开「生成的 C」懒加载（刚运行过同 code+flags，直接命中 /api/run 预填缓存）
-await evalJs(`document.querySelector('[data-tab="c"]').click()`);
-check(await waitUntil(`document.getElementById('c-meta-text').textContent.includes('编译成功') && document.querySelectorAll('#pane-c-pre code .token').length > 5`, 20000), 'C tab lazy-loads and highlights generated C via Prism');
-const cPane1 = await evalJs(`document.getElementById('pane-c-pre').textContent`);
-check(cPane1.includes('prelude.h') && cPane1.includes('tphp_main'), 'C source contains TinyPHP prelude include and tphp_main', cPane1.slice(0, 120));
-const shotC = await shot('pg-m2-c.png');
-console.log('SCREENSHOT ' + shotC);
-
-// 代码修改后 C Tab 自动识别签名变化并重新拉取（生成的 C 含新字符串字面量）
-await evalJs(`window.TPEditor.setValue('function main(): void {\\n    println("c-mark-7788");\\n}\\n')`);
-await evalJs(`document.querySelector('[data-tab="run"]').click()`);
-await evalJs(`document.querySelector('[data-tab="c"]').click()`);
-check(await waitUntil(`document.getElementById('pane-c-pre').textContent.includes('c-mark-7788')`, 20000), 'C tab refreshes C source after code edit (matches new literal)');
+check(runOut.text.includes('hello tinyphp') && runOut.timing.includes('编译') && runOut.timing.includes('exit'), 'stdout and timing indicator shown', JSON.stringify(runOut));
+const shotRun = await shot('pg-run-success.png');
+console.log('SCREENSHOT ' + shotRun);
 
 // 语法错误 → 自动切「编译诊断」
 await evalJs(`window.TPEditor.setValue("function main(): void {\\n    \\\$x: int = \\"bad\\";\\n}\\n")`);
@@ -233,14 +222,9 @@ await evalJs(`window.TPEditor.setValue('changed code')`);
 await evalJs(`document.getElementById('reset-btn').click()`);
 check(await waitUntil(`window.TPEditor.isReadOnly() === true && window.TPEditor.getValue().includes('Http\\\\Web') && window.TPEditor.getValue().includes('function main')`), 'reset button restores current display example original read-only state');
 
-// --cc 选择 UI：切到 clang 运行验证编译器切换与状态栏指标
+// 切回 hello 示例再跑一次
 await selectExample('hello');
 check(await waitUntil(`window.TPEditor.getValue().includes('hello tinyphp') && !window.TPEditor.isReadOnly()`), 'switch back to hello example');
-await evalJs(`(() => { const s = document.getElementById('cc-select'); s.value = 'clang'; s.dispatchEvent(new Event('change')); })()`);
-await evalJs(`document.getElementById('run-btn').click()`);
-check(await waitUntil(`document.getElementById('st-result').textContent === '运行成功'`, 20000), 'running with --cc clang succeeds');
-const clangTiming = await evalJs(`document.getElementById('st-timing').textContent`);
-check(clangTiming.includes('· clang'), 'status bar shows active compiler clang', clangTiming);
 
 // C 互操作禁用提示
 await evalJs(`window.TPEditor.setValue("function main(): void { C_system(cStr(\\"echo x\\")); }\\n")`);

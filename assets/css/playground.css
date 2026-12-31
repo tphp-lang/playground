@@ -167,11 +167,10 @@ html, body {
 .pg-status-ok { color: #34d399; }
 .pg-status-err { color: #f87171; }
 
-/* M2：示例与编译器下拉（原生 select + bunny 样式） */
+/* 示例下拉（原生 select + bunny 样式） */
 .pg-lbl { font-size: 12px; color: var(--pg-muted); margin-left: 4px; }
 .pg-actions .bny-select { background-color: #1b1d28; border-color: var(--pg-border); flex-shrink: 0; }
 #example-select { width: 205px; }
-#cc-select { width: 88px; }
 
 .pg-tab-extra { font-size: 12px; color: var(--pg-muted); }
 .pg-display-banner {
@@ -187,52 +186,6 @@ html, body {
     flex-shrink: 0;
 }
 .pg-display-banner .bny-btn { height: 28px; padding: 0 10px; font-size: 12px; flex-shrink: 0; }
-
-/* M2：生成的 C 面板（bny-code + Prism，暗色覆盖） */
-.pg-c-pane { padding: 0; overflow: hidden; flex-direction: column; }
-.pg-c-pane.show { display: flex; }
-#c-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 5px 12px;
-    font-size: 12px;
-    color: var(--pg-muted);
-    background: #191b26;
-    border-bottom: 1px solid var(--pg-border);
-    flex-shrink: 0;
-}
-#c-meta .bny-btn { height: 24px; padding: 0 8px; font-size: 12px; flex-shrink: 0; }
-#pane-c-pre {
-    flex: 1;
-    margin: 0;
-    border: 0;
-    border-radius: 0;
-    padding: 12px 14px;
-    overflow: auto;
-    background: #161824;
-    text-shadow: none;
-}
-#pane-c-pre > code {
-    background: transparent;
-    color: #d8dee9;
-    font-family: Consolas, "Cascadia Code", "JetBrains Mono", monospace;
-    font-size: 13px;
-    line-height: 1.55;
-    text-shadow: none;
-    white-space: pre-wrap;
-    word-break: break-all;
-}
-#pane-c-pre .token { text-shadow: none; }
-#pane-c-pre .token.comment, #pane-c-pre .token.prolog, #pane-c-pre .token.cdata { color: #7f8c98; font-style: italic; }
-#pane-c-pre .token.keyword { color: #c792ea; }
-#pane-c-pre .token.string, #pane-c-pre .token.char { color: #9ece6a; }
-#pane-c-pre .token.number { color: #ff9e64; }
-#pane-c-pre .token.function { color: #82aaff; }
-#pane-c-pre .token.operator, #pane-c-pre .token.punctuation { color: #89ddff; }
-#pane-c-pre .token.class-name, #pane-c-pre .token.builtin { color: #7dcfff; }
-#pane-c-pre .token.macro { color: #e0af68; }
 
 /* M3：分享提示浮层 */
 .pg-toast {
@@ -262,7 +215,6 @@ html, body {
     .pg-topbar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
     .pg-actions { flex-wrap: wrap; gap: 6px; }
     #example-select { width: 150px; }
-    #cc-select { width: 76px; }
     .pg-main {
         grid-template-columns: 1fr;
         grid-template-rows: 1fr 6px 1fr;

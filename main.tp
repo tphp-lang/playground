@@ -216,11 +216,6 @@ function jsonResp($status: int, $body: string, $headers: string[] = []): Respons
     return new Response($status, $body, "application/json; charset=utf-8", $headers);
 }
 
-function badJsonResp($msg: string): Response
-{
-    return jsonResp(200, Cgen::entryJson("", $msg, false, false, "bad_request"));
-}
-
 function main(): void
 {
     $rootEnv = getenv("PLAYGROUND_ROOT");
@@ -271,26 +266,6 @@ function main(): void
         }
         println("[api/run] result=" + $errLabel + " compileMs=" + strval($r->compileMs) + " runMs=" + strval($r->runMs));
         return jsonResp($r->status, outcomeJson($r), $headers);
-    })->route("/api/cgen", function ($req: Request) use ($cfg, $root): Response {
-        if ($req->method() != "POST") {
-            return jsonResp(405, "{\"error\":\"method_not_allowed\"}", ["Allow: POST"]);
-        }
-        $body = $req->body();
-        if ($body->length() > $cfg->codeLimitBytes + 4096) {
-            return badJsonResp("request body too large");
-        }
-        $parseOk = true;
-        $reqObj: RunRequest = Json::decode($body) or { $parseOk = false; new RunRequest(); };
-        if (!$parseOk) {
-            return badJsonResp("invalid JSON body (expected {code: string, flags?: string[]})");
-        }
-        $cr = Cgen::getCgen($reqObj->code, $reqObj->flags, $cfg, $root);
-        $headers: string[] = [];
-        if ($cr->retryAfter > 0) {
-            $headers->push("Retry-After: " + strval($cr->retryAfter));
-        }
-        println("[api/cgen] status=" + strval($cr->status));
-        return jsonResp($cr->status, $cr->body, $headers);
     })->route("/api/examples", function ($req: Request): Response {
         if ($req->method() != "GET") {
             return jsonResp(405, "{\"error\":\"method_not_allowed\"}", ["Allow: GET"]);

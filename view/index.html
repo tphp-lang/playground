@@ -4,9 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TinyPHP Playground — 在线运行 TinyPHP</title>
-    <meta name="description" content="在线编写并运行 TinyPHP 代码：源码编译为原生二进制执行，支持查看生成的 C。">
+    <meta name="description" content="在线编写并运行 TinyPHP 代码：源码编译为原生二进制执行。">
     <link rel="stylesheet" href="/bunny/bunny.css">
-    <link rel="stylesheet" href="/prismjs/prism.css">
     <link rel="stylesheet" href="/css/playground.css">
 </head>
 <body>
@@ -22,12 +21,6 @@
             <label class="pg-lbl" for="example-select">示例</label>
             <select class="bny-select" id="example-select">
                 <option value="">自定义草稿</option>
-            </select>
-            <label class="pg-lbl" for="cc-select">C 编译器</label>
-            <select class="bny-select" id="cc-select">
-                <option value="tcc">tcc</option>
-                <option value="gcc">gcc</option>
-                <option value="clang">clang</option>
             </select>
             <button type="button" class="bny-btn" btn-model="border" id="reset-btn">重置示例</button>
             <button type="button" class="bny-btn" btn-model="border" id="share-btn" title="生成 URL 分享链接并复制（Ctrl+S）">分享</button>
@@ -55,19 +48,11 @@
                 <div class="pg-tabs">
                     <button type="button" class="pg-tab-btn active" data-tab="run">运行输出</button>
                     <button type="button" class="pg-tab-btn" data-tab="diag">编译诊断</button>
-                    <button type="button" class="pg-tab-btn" data-tab="c">生成的 C</button>
                 </div>
                 <span class="pg-tab-extra" id="tab-extra"></span>
             </div>
             <pre class="pg-pane show" id="pane-run"></pre>
             <pre class="pg-pane" id="pane-diag"></pre>
-            <div class="pg-pane pg-c-pane" id="pane-c">
-                <div id="c-meta">
-                    <span id="c-meta-text">点开此 Tab 时按需编译生成 C（运行过的代码直接命中缓存）</span>
-                    <button type="button" class="bny-btn" btn-model="border" id="c-refresh-btn">刷新 C</button>
-                </div>
-                <pre hx-ext="bny-code" code-mode="prismjs" code-lang="c" id="pane-c-pre"><code class="language-c"></code></pre>
-            </div>
         </section>
     </main>
 
@@ -80,8 +65,6 @@
 </div>
 <div class="pg-toast" id="pg-toast" style="display:none" role="status"></div>
 
-<script src="/prismjs/prism.js"></script>
-<script src="/prismjs/prism-c.min.js"></script>
 <script src="/bunny/bunny.js"></script>
 <script src="/editor/editor.bundle.js"></script>
 <script src="/js/playground.js"></script>

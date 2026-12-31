@@ -13,9 +13,6 @@ class PgConfig
     public $codeLimitBytes: int = 16384;
     public $rateLimitPerMin: int = 10;
     public $trustedProxy: bool = false;
-    public $cgenCacheMax: int = 64;
-    public $cgenCacheMaxBytes: int = 16777216;
-    public $cgenSourceLimitBytes: int = 262144;
 
     // 编译器调用方式：默认直接调用 PATH 中的 tphp；
     // 若 tphpMain 非空，则命令为 [tphpBin, tphpMain, "build", ...]（php + main.php 源码编译器模式）
@@ -79,29 +76,8 @@ function loadPgConfig($root: string): PgConfig
         $v3 = $envOl;
         $cfg->outputLimitBytes = pgParseInt($v3);
     }
-    $envCcm = getenv("PLAYGROUND_CGEN_CACHE_MAX");
-    if ($envCcm != null && $envCcm != "") {
-        $v4 = $envCcm;
-        $cfg->cgenCacheMax = pgParseInt($v4);
-    }
-    $envCcb = getenv("PLAYGROUND_CGEN_CACHE_MAX_BYTES");
-    if ($envCcb != null && $envCcb != "") {
-        $v5 = $envCcb;
-        $cfg->cgenCacheMaxBytes = pgParseInt($v5);
-    }
-    $envCsl = getenv("PLAYGROUND_CGEN_SOURCE_LIMIT_BYTES");
-    if ($envCsl != null && $envCsl != "") {
-        $v6 = $envCsl;
-        $cfg->cgenSourceLimitBytes = pgParseInt($v6);
-    }
     if ($cfg->maxConcurrent < 1) {
         $cfg->maxConcurrent = 1;
-    }
-    if ($cfg->cgenCacheMax < 1) {
-        $cfg->cgenCacheMax = 1;
-    }
-    if ($cfg->cgenSourceLimitBytes < 256) {
-        $cfg->cgenSourceLimitBytes = 256;
     }
     return $cfg;
 }

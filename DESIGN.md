@@ -16,12 +16,12 @@
 ## 二、定位与功能范围
 
 **核心用户故事**：打开站点 → 看到可编辑的示例代码 → 点运行 → 看到 stdout /
-编译错误 / 执行耗时 → 切 Tab 看编译生成的 C 源码 → 复制链接分享。
+编译错误 / 执行耗时 → 示例切换与代码分享（不加编译器选择项与生成 C 展示，见第十二节决策 7）。
 
 功能按里程碑分批：
 
 - **M1 最小闭环**：单页编辑 + 运行 + 输出（stdout/stderr/退出码/耗时）
-- **M2 内容**：内置示例库、**生成的 C 源码 Tab**（TinyPHP 特色）、编译参数（白名单）
+- **M2 内容（精简后）**：内置示例库（生成 C Tab 与编译器选择 UI 已按第十二节决策 7 移除）
 - **M3 体验**：TinyPHP 轻量语法高亮、URL/localStorage 分享（不做补全与片段引擎）
 - **M4 安全**：沙箱强化（isolate）、并发与限流（**公网部署前必须完成**）
 
@@ -60,10 +60,10 @@
 ├──────────────────────────────┬───────────────────────────┤
 │ 编辑区（CodeMirror 6）        │ 输出区（Tabs）            │  ← bunny Tabs
 │  - TinyPHP 轻量高亮           │  ├ 运行输出（stdout/err） │
-│  - 行号、括号匹配              │  ├ 生成的 C               │  ← bny-code 展示
-│                              │  └ 编译诊断               │
+│  - 行号、括号匹配              │  └ 编译诊断               │
+│                              │  （仅这两个输出 Tab）      │
 ├──────────────────────────────┴───────────────────────────┤
-│ 状态栏：编译 0.3s · 执行 0.02s · exit 0 · tcc             │  ← Card/小字
+│ 状态栏：编译 0.3s · 执行 0.02s · exit 0                   │  ← Card/小字
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -89,7 +89,6 @@
 | POST | `/api/run` | M1 | 运行代码（JSON 进、JSON 出；契约一次定型） |
 | GET | `/api/version` | M1 | playground 与 TinyPHP 版本（状态栏展示） |
 | GET | `/healthz` | M1 | 健康检查（版本 + sandbox 磁盘余量 + 活跃运行数） |
-| POST | `/api/cgen` | M2 | **按需**取生成的 C（body 同 `/api/run`；见 5.3） |
 | GET | `/api/examples` | M2 | 示例列表（slug + 标题） |
 | GET | `/api/example/:slug` | M2 | 单个示例源码（白名单文件映射，防路径穿越） |
 
@@ -108,7 +107,8 @@ M3 追加：`POST /api/share`（存短链，服务端文件/SQLite 落地）与
 - `code` 上限 **16KB**（一般示例 <4KB，收紧以降低编译成本与攻击面）；
 - `flags` **白名单**校验（**只允许 `--cc` 取值 `tcc|gcc|clang`**；**不开放
   `--cflag` 或任何其他编译参数透传**），其余字段一律拒绝——编译参数是攻击面。
-  **契约一次定型**：M1 后端即实现 `--cc` 校验（默认 tcc），M2 只是前端加选择 UI。
+  页面**不提供编译器选择项**（前端只发 `code`），后端保留 `--cc` 白名单校验（默认 `tcc`）
+  与非法参数拒绝作为安全防线（见第十二节决策 7）。
 
 ### 5.2.1 用户代码禁用 C 互操作（安全红线）
 
@@ -134,15 +134,14 @@ M3 追加：`POST /api/share`（存短链，服务端文件/SQLite 落地）与
     按 token 匹配上述特征，避免 `println("extern")` 之类误伤），编译器开关
     落地后切换（检查函数收敛在 runner 一处）。
 
-### 5.2.2 响应字段 → 前端三个 Tab 的固定映射
+### 5.2.2 响应字段 → 前端两个 Tab 的固定映射
 
-三个 Tab 内容不重叠、含义固定：
+两个 Tab 内容不重叠、含义固定（原「生成的 C」Tab 已按第十二节决策 7 移除）：
 
 | Tab | 数据来源 | 何时有内容 |
 | --- | --- | --- |
 | **运行输出** | `stdout`（`runStderr` 非空时附在尾部显示） | 成功编译并执行后（**超时也保留已产出部分**） |
 | **编译诊断** | `stderr`（**编译阶段** stderr——编译器诊断原文） | 编译失败/编译超时/警告 |
-| **生成的 C** | 独立请求 `/api/cgen`（命中 5.3 缓存） | 点开该 Tab 时懒加载 |
 
 状态栏统一放 `error` 分类（如 `run_timeout`）与耗时/退出码；运行期非 0
 退出的说明行显示在"运行输出"末尾，不占用"编译诊断"Tab。
@@ -156,8 +155,7 @@ M3 追加：`POST /api/share`（存短链，服务端文件/SQLite 落地）与
   "truncated": false, "error": null }
 ```
 
-- **`cSource` 不随运行返回**（多数用户不看 C，单次可达数百 KB）——看 C 是
-  主动动作，走 `POST /api/cgen`（见 5.3）；
+- 响应**不返回 `cSource`**（平台不对外提供生成 C 展示）；
 - **输出顺序限制**：`stdout` / `stderr` 分字段保存（机器友好），但两者的
   **交错顺序不保留**——UI 合并展示时需标注"顺序可能与执行时不一致"；
 - **超时被杀时 `exitCode` 为 `null`**（POSIX 信号码与 Windows 退出码语义不同，
@@ -170,36 +168,11 @@ M3 追加：`POST /api/share`（存短链，服务端文件/SQLite 落地）与
   `run_timeout` / `output_limit` / `rate_limited` / `internal`；
   编译诊断原文进 `stderr`，`error` 只给分类。
 
-### 5.3 生成 C 的按需获取（内容哈希缓存）
+### 5.3 （已取消）生成 C 的按需获取
 
-`POST /api/cgen` body 同 `/api/run`（code + flags），返回缓存条目结构。
-
-- **缓存键 = sha256(code + flags)**，命中直接返回，未命中才真正编译一次；
-  **未命中同样必须走 5.4 的并发闸门**（满则 429）——防"狂点 C Tab"绕过并发限制；
-- **缓存目录独立于沙箱**：放 `cache/cgen/`（不放 `sandbox/`——沙箱是一次性
-  可丢目录且受定期清扫管理，缓存是长期共享数据，生命周期不同）；
-- **并发写安全与原子替换**：同 key 并发 miss 用 per-key 锁（或锁文件）串行；
-  落盘先写临时文件再 `rename`（原子替换）——防读到半写文件；
-- `/api/run` 执行编译时**顺带写入同一缓存**——用户"运行后点开 C Tab"零额外
-  编译成本；按 `cgenCacheMax`（条数）与 `cgenCacheMaxBytes`（总字节）双上限
-  LRU 淘汰；
-- **编译失败也有 C**：`tphp build` 先生成 C 再编译 C——`compile_error` 时
-  C 仍可查看（对学习"我哪里生成错了"很有用），缓存该次产物与诊断；
-- **缓存条目结构**：`{ cSource, stderr, compileOk, cTruncated }`（C 文本 +
-  编译诊断 + 是否编译成功 + C 是否截断）——命中即返回整份结构（HTTP 200），不重编译；
-- `cSource` 上限 256KB（超出截断并标 `cTruncated:true`——仅供阅读，不可再编译；
-  截断回退不完整 UTF-8 尾字节，配置键 `cgenSourceLimitBytes`）；
-- **落地细化（M2 已实现）**：
-  - 缓存文件即 `<key>.json`（内容为整份 4 字段 JSON），命中快路径直接读文件返回；
-    未命中进入 per-key 内存锁 → 锁内二次查缓存 → 仍未命中才申请并发闸门（满则
-    HTTP 429 + `Retry-After: 2`，body 带 4 个基础字段与 `error:"rate_limited"`）；
-  - 临时文件 `<key>.<seq>.tmp` + `MoveFileEx(REPLACE_EXISTING)`/`rename` 原子替换；
-    单调递增 mtime 逻辑时钟（防同秒时间戳并列）驱动 LRU（条数与字节双上限裁剪）；
-  - `compile_error` 与 `compile_timeout` 均缓存（C 编译阶段失败时 `build/app.c`
-    已生成，`cSource` 非空；TP 前端类型检查失败不产 C，`cSource` 为空、`compileOk:false`）；
-    `internal`（编译器无法启动等环境错误）与参数/互操作拒绝不缓存，HTTP 200 返回
-    4 个基础字段并附 `error` 分类字段；
-  - `/api/cgen` 与 `/api/run` 共用同一份 `code` 长度、`flags` 白名单与 C 互操作禁用校验。
+> 2026-12-31 用户裁决：不加「生成的 C」展示（见第十二节决策 7）。`/api/cgen` 路由、
+> `cgen.tp` 缓存模块、`cgenCacheMax*` 配置、per-key 缓存锁及 Prism 前端资源已全部移除；
+> `/api/run` 也不再写任何 C 缓存，请求结束后直接清理临时目录。
 
 ### 5.4 运行链路（runner）
 
@@ -218,7 +191,7 @@ POST /api/run
        · stdout/stderr 各自上限 64KB（超出截断并 truncated:true）
        · 超时/非 0 退出均保留已产出的 stdout 原文（死循环前的 print
          是核心调试线索），stderr（运行期）并入运行输出尾部展示
-  5. 编译产物写入 cgen 缓存（sha256(code+flags)，见 5.3）
+  5. 汇总输出与耗时指标（不保留任何编译 C 缓存）
   6. finally：整目录递归删除（无论成败）——**Windows 下被强杀的子进程可能
      短暂仍占 exe 句柄**：删除失败按 50ms/150ms/300ms 重试 3 次，仍失败则
      记警告日志并留给清扫兜底（不影响响应返回）
@@ -283,9 +256,6 @@ POST /api/run
 | `codeLimitBytes` | 16384 | 请求代码上限 |
 | `rateLimitPerMin` | 10 | 每 IP 每分钟次数 |
 | `trustedProxy` | false | 是否采信 X-Forwarded-For |
-| `cgenCacheMax` | 64 | C 生成缓存最大条数（LRU） |
-| `cgenCacheMaxBytes` | 16777216 (16MB) | C 生成缓存总字节上限（LRU） |
-| `cgenSourceLimitBytes` | 262144 (256KB) | 返回的 `cSource` 字节上限（仅供阅读） |
 
 硬编码默认值兜底（配置文件缺失可跑），保证开箱即用。
 
@@ -346,7 +316,7 @@ POST /api/run
 ### 6.3 资源
 
 `assets/` 下自持：`bunny.css`、`bunny.js`（bunny.ui 构建产物拷贝）、
-`editor.bundle.js`、`highlight`（bunny 的 bny-code 需要 highlight.js 时一并拷）。
+`editor.bundle.js`（直接随包放在 `assets/editor/`）。
 不引 CDN（站点自包含，离线可跑）。
 
 ## 七、示例库
@@ -394,23 +364,21 @@ playground/
 ├── tphp.json              # 包清单（type: app）
 ├── playground.json        # 运行参数配置（5.7，可缺省用默认）
 ├── main.tp                # 入口：路由 + /api/run + /api/examples + 示例白名单
-├── runner.tp              # 沙箱执行器（建目录/编译/执行/截断/清理/并发闸门/per-key 锁，L1）
-├── cgen.tp                # /api/cgen 与 cgen 哈希缓存（原子替换 + LRU + 256KB 截断）
+├── runner.tp              # 沙箱执行器（建目录/编译/执行/截断/清理/并发闸门，L1）
+├── config.tp              # 运行配置加载
 ├── view/
-│   └── index.html         # 单页（bunny.ui 组件 + 原生 select 下拉）
+│   └── index.html         # 单页（bunny.ui 组件 + 示例 select 下拉）
 ├── assets/
 │   ├── bunny/             # bunny.css / bunny.js / 字体
-│   ├── prismjs/           # prism.js / prism-c / prism.css（生成的 C 高亮）
 │   ├── editor/            # editor.bundle.js（bun 打包，源码在 tools/editor/）
 │   └── js/ css/           # playground.js / playground.css
 ├── examples/
 │   ├── index.json         # 示例清单（脚本生成）
 │   └── *.tp
 ├── tools/
-│   ├── editor/            # CM6 装配源码（esbuild 入口）
+│   ├── editor/            # CM6 高亮与装配源码（bun 入口）
 │   └── gen-examples.php   # 扫 examples/ 生成 index.json
 ├── sandbox/               # 运行沙箱（.gitignore，运行期生成，可整目录清空）
-├── cache/cgen/            # C 生成缓存（.gitignore，与沙箱分离、LRU 管理）
 └── tests/                 # run 用例：API 契约 + runner 超时/截断
 ```
 
@@ -433,15 +401,14 @@ playground/
   - C 互操作禁用：用户代码含 `extern fn` / `#flag` / `#include` / `C_foo(`
     均拒绝（`c_interop_disabled`，不进入编译）；注释与字符串内的
     `"extern"`/`"#include"` 不误伤；`#if` 条件编译与标准库 `Json::` 正常使用；
-  - `/api/cgen`（M2）：命中缓存不再编译（断言耗时或打桩计数）、同 key 并发
-    miss 只编译一次且读到完整文件（原子 rename）、缓存满按 LRU 淘汰；
+  - 移除项核验：`/api/cgen` 不再开放（404），页面不含编译器下拉与生成 C 容器；
   - 并发与限流：闸门满返回 429 + `Retry-After`；`trustedProxy=true/false`
     下 `X-Forwarded-For` 采信与不采信的 IP 取值正确；清扫不删活跃目录
     与 `cache/`；
   - 进程树超时终止：用户代码 spawn 子进程并长驻，超时后无残留进程；
   - 示例白名单：未知 slug → 404，路径穿越 `../` → 404；`display` 类示例
     元信息 `kind` 返回正确；
-- **前端**：手动清单（分栏/示例切换/三 Tab/移动端堆叠）+ 关键路径截图比对。
+- **前端**：手动清单（分栏/示例切换/两 Tab/分享/移动端堆叠）+ 关键路径截图比对。
 - **验收基线（M1，稳态）**：打开站点默认示例 → 点运行 → 稳态下 0.5s 内
   看到 `hi` 输出（首次运行含 tcc 冷启动，放宽到 2s）；
   改成语法错误 → 诊断 Tab 显示编译错误且 `sandbox/` 无残留。
@@ -451,11 +418,11 @@ playground/
 | 里程碑 | 内容 | 依赖 |
 | --- | --- | --- |
 | **M1** | 单页 + CM6 编辑 + 运行 + 输出/诊断 + runner（L1 沙箱 + **C 互操作禁用**） | 无 |
-| **M2** | 示例库、生成 C Tab、`--cc` 选择 UI、状态栏指标 | M1 |
+| **M2** | 示例库、状态栏指标（生成 C Tab 与编译器选择 UI 已按裁决取消） | M1 |
 | **M3** | 轻量语法高亮、localStorage/URL hash 分享（精简裁决见第十二节） | M2 |
 | **M4** | isolate 沙箱、IP 限流与配额、服务端 `/api/share` 短链 | **公网部署前**（暂缓） |
 
-> 进度：M1、M2、M3（轻量高亮 + URL 分享形态）已完成并收口；M4 按用户决定暂停（公网开放前须先完成 M4）。
+> 进度：M1、精简后 M2（示例库）、M3（轻量高亮 + URL 分享）已完成并收口；M4 按用户决定暂停（公网开放前须先完成 M4）。
 
 ## 十二、决策记录（已拍板）
 
@@ -467,7 +434,13 @@ playground/
 5. **编辑器语法支持轻量化（2026-12-31 用户裁决）**：只保留轻量 TinyPHP 语法高亮与自动闭合
    括号/缩进等基础编辑能力，移除自动补全弹窗、代码片段/info 面板及词表提取脚本（`editor.bundle.js`
    由约 380KB 回落至约 316KB，降低维护面）；URL hash 分享保持不变；
-6. **M4 节奏（2026-12-31 用户裁决）**：M4（isolate 沙箱、IP 限流与配额、服务端短链）**先暂停**，
+7. **取消编译器选择项与生成 C 展示（2026-12-31 用户裁决）**：前端**不设 `--cc` 编译器选择下拉**，
+   **不加「生成的 C」Tab**；同步移除后端 `/api/cgen` 接口、`cgen.tp` 哈希缓存模块（含 `/api/run`
+   顺带写缓存逻辑与 per-key 缓存锁）、`cgenCacheMax*` 配置项与 `assets/prismjs/` 依赖。后端 `/api/run`
+   默认 `tcc` 编译（可由后端配置 `compiler` 指定），并保留 `flags` 白名单拒绝 `--cflag` 等非允许参数。
+   保留示例库、`display` 只读/转副本、轻量语法高亮与 URL hash 分享。右侧输出区仅「运行输出」与
+   「编译诊断」两个 Tab；
+8. **M4 节奏（2026-12-31 用户裁决）**：M4（isolate 沙箱、IP 限流与配额、服务端短链）**先暂停**，
    以当前内网/可信环境形态先行收口；后续公网开放前再恢复并完成 M4（调研结论：Linux 特权
    Docker 容器中 `ioi/isolate` 需 `isolate` 系统用户与 `/etc/subuid`、`/etc/subgid` 映射、`pkg-config` 与
    `linux-libc-dev`/`libsystemd-dev` 构建依赖；运行参数宜全用长选项等号形式，`--dir=<in>=<out>:rw`
