@@ -6,3 +6,4 @@ playground
 node_modules/
 tools/editor/node_modules/
 playground.json
+*.bin
